@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Historique Température</title>
+    <script>(function(){try{var t=localStorage.getItem("coldchain-theme");document.documentElement.setAttribute("data-theme",t==="light"?"light":"dark");}catch(e){document.documentElement.setAttribute("data-theme","dark");}})();</script>
+    <link rel="stylesheet" href="/static/css/theme.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            padding: 20px;
+            background: var(--bg-page);
+            margin: 0;
+            color: var(--text-primary);
+            min-height: 100vh;
+            -webkit-font-smoothing: antialiased;
+        }
+        .page-wrapper {
+            max-width: 1180px;
+            margin: 0 auto;
+        }
+        .back-link {
+            color: var(--accent-icon);
+            font-size: 15px;
+            text-decoration: none;
+            font-weight: 600;
+        }
+        .back-link:hover {
+            text-decoration: underline;
+        }
+        h1 {
+            text-align: center;
+            margin: 12px 0 20px;
+            color: var(--text-primary);
+        }
+        .toolbar {
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            padding: 16px 20px;
+            margin-bottom: 18px;
+            box-shadow: var(--shadow-soft);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 14px;
+        }
+        .filter-form {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            gap: 12px;
+        }
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+        .field label {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--text-secondary);
+        }
+        .field input[type="date"] {
+            padding: 8px 10px;
+            background: var(--bg-inset);
+            border: 1px solid var(--border-strong);
+            border-radius: 6px;
+            font-family: inherit;
+            font-size: 14px;
+            color: var(--text-primary);
+        }
+        .field input[type="date"]:focus {
+            outline: none;
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+        }
+        .btn {
+            padding: 9px 16px;
+            border: 0;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .btn-primary {
+            background: var(--accent);
+            color: white;
+        }
+        .btn-primary:hover {
+            background: var(--accent-hover);
+        }
+        .btn-secondary {
+            background: var(--btn-secondary-bg);
+            color: var(--btn-secondary-text);
+        }
+        .btn-secondary:hover {
+            background: var(--btn-secondary-hover);
+        }
+        .btn-export {
+            background: var(--success-hover);
+            color: white;
+        }
+        .btn-export:hover {
+            filter: brightness(1.08);
+        }
+        .status-line {
+            margin: 0 0 12px;
+            font-size: 14px;
+            color: var(--text-muted);
+            min-height: 20px;
+        }
+        .status-line.is-error {
+            color: var(--danger-text);
+            font-weight: 600;
+        }
+        #chartContainer {
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            padding: 20px;
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-card);
+        }
+        .chart-canvas-wrap {
+            position: relative;
+            width: 100%;
+            height: 380px;
+        }
+        .empty-state {
+            text-align: center;
+            color: var(--text-muted);
+            padding: 40px 16px;
+            font-size: 15px;
+        }
+        @media (max-width: 680px) {
+            body {
+                padding: 14px 12px 24px;
+            }
+            h1 {
+                font-size: 22px;
+                margin: 10px 0 14px;
+            }
+            .toolbar {
+                padding: 14px;
+                flex-direction: column;
+                align-items: stretch;
+                gap: 12px;
+            }
+            .filter-form {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 10px;
+            }
+            .field input[type="date"] {
+                width: 100%;
+                min-height: 44px;
+                font-size: 16px;
+            }
+            .btn {
+                width: 100%;
+                min-height: 44px;
+                font-size: 15px;
+            }
+            #chartContainer {
+                padding: 12px;
+            }
+            .chart-canvas-wrap {
+                height: 270px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+<div class="page-wrapper">
+    <div class="page-nav-bar">
+        <a class="back-link" href="{% url 'dashboard' %}">← Retour au dashboard</a>
+        <button type="button" class="theme-toggle" aria-pressed="true">
+            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"></circle>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <span class="theme-toggle-label">Mode jour</span>
+        </button>
+    </div>
+
+    <h1>Historique Température</h1>
+
+    <div class="toolbar">
+        <form class="filter-form" id="filter-form">
+            <div class="field">
+                <label for="start-date">Date de début</label>
+                <input type="date" id="start-date" name="start">
+            </div>
+            <div class="field">
+                <label for="end-date">Date de fin</label>
+                <input type="date" id="end-date" name="end">
+            </div>
+            <button type="submit" class="btn btn-primary">Filtrer</button>
+            <button type="button" id="reset-btn" class="btn btn-secondary">Réinitialiser</button>
+        </form>
+
+        <a id="export-csv-btn" class="btn btn-export" href="{% url 'export_csv' %}?metric=temp">
+            Exporter CSV
+        </a>
+    </div>
+
+    <p class="status-line" id="chart-status"></p>
+
+    <div id="chartContainer">
+        <div class="chart-canvas-wrap" id="chart-wrap">
+            <canvas id="tempChart"></canvas>
+        </div>
+        <p class="empty-state" id="empty-state" hidden>Aucune mesure trouvée pour cette période.</p>
+    </div>
+</div>
+
+<script src="/static/js/theme.js"></script>
+<script src="/static/js/graph_temp.js"></script>
+</body>
+</html>

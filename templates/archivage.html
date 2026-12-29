@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Archivage — Incident #{{ incident.id }}</title>
+    <script>(function(){try{var t=localStorage.getItem("coldchain-theme");document.documentElement.setAttribute("data-theme",t==="light"?"light":"dark");}catch(e){document.documentElement.setAttribute("data-theme","dark");}})();</script>
+    <link rel="stylesheet" href="/static/css/theme.css">
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background: var(--bg-page);
+            margin: 0;
+            padding: 20px;
+            color: var(--text-primary);
+            min-height: 100vh;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .page-wrapper {
+            max-width: 980px;
+            margin: 0 auto;
+        }
+
+        .nav-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .back-link {
+            color: var(--accent-icon);
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 15px;
+            display: inline-block;
+            padding: 4px 0;
+        }
+
+        .back-link:hover {
+            text-decoration: underline;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            padding: 8px 15px;
+            min-height: 36px;
+            border: 0;
+            border-radius: var(--radius-sm);
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 13.5px;
+            font-weight: 600;
+            text-decoration: none;
+            white-space: nowrap;
+            transition: filter 0.15s, background 0.15s, transform 0.1s;
+        }
+
+        .btn svg {
+            width: 15px;
+            height: 15px;
+            stroke: currentColor;
+            fill: none;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            flex-shrink: 0;
+        }
+
+        .btn-pdf {
+            background: var(--danger);
+            color: #ffffff;
+        }
+
+        .btn-pdf:hover {
+            background: var(--danger-hover);
+            transform: translateY(-1px);
+        }
+
+        .btn-print {
+            background: var(--btn-secondary-bg);
+            color: var(--btn-secondary-text);
+            border: 1px solid var(--border-strong);
+        }
+
+        .btn-print:hover {
+            background: var(--btn-secondary-hover);
+        }
+
+        .btn-primary {
+            background: var(--accent);
+            color: #ffffff;
+        }
+
+        .btn-primary:hover {
+            background: var(--accent-hover);
+        }
+
+        .archive-sheet {
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-card);
+            padding: 28px;
+            margin-top: 12px;
+        }
+
+        .sheet-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+            padding-bottom: 20px;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 24px;
+        }
+
+        .eyebrow {
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--accent-icon);
+            margin: 0 0 6px;
+        }
+
+        h1 {
+            margin: 0 0 6px;
+            font-size: 28px;
+            color: var(--text-primary);
+            letter-spacing: -0.02em;
+        }
+
+        .sheet-subtitle {
+            margin: 0;
+            font-size: 14px;
+            color: var(--text-muted);
+        }
+
+        .header-badges {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            color: #ffffff;
+            font-size: 12.5px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #ffffff;
+            flex-shrink: 0;
+        }
+
+        .badge-en-cours {
+            background: var(--danger);
+        }
+
+        .badge-cloture {
+            background: var(--success);
+        }
+
+        .ack-count-pill {
+            display: inline-flex;
+            align-items: center;
+            padding: 6px 12px;
+            border-radius: 999px;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--accent-text);
+            background: var(--accent-soft);
+            border: 1px solid var(--accent-border);
+        }
+
+        .section {
+            margin-bottom: 26px;
+        }
+
+        .section:last-child {
+            margin-bottom: 0;
+        }
+
+        .section-title {
+            margin: 0 0 14px;
+            font-size: 12.5px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--text-muted);
+        }
+
+        .info-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        .info-item {
+            background: var(--bg-inset);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-sm);
+            padding: 14px 16px;
+        }
+
+        .info-label {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--text-muted);
+            margin-bottom: 6px;
+        }
+
+        .info-value {
+            font-size: 17px;
+            font-weight: 700;
+            color: var(--text-primary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .temp-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 14px;
+        }
+
+        .temp-card {
+            border-radius: var(--radius-md);
+            padding: 18px 20px;
+            border: 1px solid var(--border);
+            background: var(--bg-inset);
+        }
+
+        .temp-min {
+            border-left: 4px solid var(--accent);
+        }
+
+        .temp-max {
+            border-left: 4px solid var(--danger);
+        }
+
+        .temp-label {
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: var(--text-muted);
+            margin-bottom: 8px;
+        }
+
+        .temp-value {
+            font-size: 32px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.1;
+        }
+
+        .temp-min .temp-value {
+            color: var(--accent-icon);
+        }
+
+        .temp-max .temp-value {
+            color: var(--danger-text);
+        }
+
+        .operators-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .operator-card {
+            background: var(--bg-inset);
+            border: 1px solid var(--border);
+            border-left: 4px solid var(--success);
+            border-radius: var(--radius-sm);
+            padding: 14px 16px;
+        }
+
+        .operator-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .operator-identity {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .op-code {
+            font-size: 12px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 6px;
+            background: var(--accent-soft);
+            color: var(--accent-text);
+            border: 1px solid var(--accent-border);
+        }
+
+        .op-name {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+
+        .op-role {
+            font-size: 13px;
+            color: var(--text-muted);
+        }
+
+        .ack-badge {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--success-text);
+            background: var(--success-soft);
+            border: 1px solid var(--success-border);
+            padding: 3px 10px;
+            border-radius: 999px;
+        }
+
+        .operator-message {
+            margin: 0;
+            font-size: 14.5px;
+            line-height: 1.5;
+            color: var(--text-secondary);
+            white-space: pre-wrap;
+        }
+
+        .operator-message.is-empty {
+            color: var(--text-subtle);
+            font-style: italic;
+        }
+
+        .empty-ack {
+            background: var(--danger-soft);
+            border: 1px solid var(--danger-border);
+            border-radius: var(--radius-sm);
+            padding: 16px;
+            color: var(--danger-text);
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .pending-line {
+            margin-top: 12px;
+            padding: 11px 14px;
+            background: var(--bg-surface-elevated);
+            border: 1px dashed var(--border-strong);
+            border-radius: var(--radius-sm);
+            font-size: 13px;
+            color: var(--text-muted);
+        }
+
+        .pending-line strong {
+            color: var(--text-secondary);
+        }
+
+        .ack-box {
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-soft);
+            padding: 20px 24px;
+            margin-top: 18px;
+        }
+
+        .ack-form {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .ack-form textarea {
+            width: 100%;
+            min-height: 76px;
+            padding: 10px 12px;
+            background: var(--bg-inset);
+            color: var(--text-primary);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-sm);
+            font-family: inherit;
+            font-size: 14px;
+            resize: vertical;
+        }
+
+        .ack-form textarea:focus {
+            outline: none;
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+        }
+
+        .ack-form-footer {
+            display: flex;
+            justify-content: flex-end;
+        }
+
+        @media (max-width: 680px) {
+            body {
+                padding: 14px 12px 24px;
+            }
+
+            .archive-sheet {
+                padding: 18px;
+            }
+
+            h1 {
+                font-size: 22px;
+            }
+
+            .info-grid,
+            .temp-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .temp-value {
+                font-size: 28px;
+            }
+
+            .nav-actions {
+                width: 100%;
+            }
+
+            .nav-actions .btn,
+            .nav-actions .theme-toggle {
+                flex: 1;
+                min-height: 40px;
+            }
+
+            .ack-form-footer .btn {
+                width: 100%;
+                min-height: 44px;
+            }
+        }
+
+        /* Mise en forme propre pour l'impression / export PDF navigateur */
+        @media print {
+            body {
+                background: #ffffff !important;
+                color: #111827 !important;
+                padding: 0 !important;
+            }
+
+            .page-nav-bar,
+            .no-print {
+                display: none !important;
+            }
+
+            .archive-sheet {
+                border: none !important;
+                box-shadow: none !important;
+                padding: 10px 0 !important;
+                margin: 0 !important;
+                background: #ffffff !important;
+            }
+
+            .info-item,
+            .temp-card,
+            .operator-card,
+            .pending-line {
+                background: #f9fafb !important;
+                border-color: #d1d5db !important;
+                color: #111827 !important;
+                break-inside: avoid;
+            }
+
+            .info-value,
+            .op-name,
+            h1 {
+                color: #111827 !important;
+            }
+
+            .operator-message,
+            .sheet-subtitle,
+            .info-label,
+            .op-role {
+                color: #374151 !important;
+            }
+
+            .temp-min .temp-value {
+                color: #1d4ed8 !important;
+            }
+
+            .temp-max .temp-value {
+                color: #c2410c !important;
+            }
+
+            .badge-en-cours {
+                background: #dc2626 !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            .badge-cloture {
+                background: #16a34a !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+        }
+    </style>
+</head>
+<body>
+<div class="page-wrapper">
+    <div class="page-nav-bar no-print">
+        <a class="back-link" href="{% url 'incidents' %}">← Retour aux incidents</a>
+        <div class="nav-actions">
+            <a class="btn btn-pdf" href="{% url 'incident_pdf' incident.pk %}">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <path d="M12 18v-6"></path>
+                    <polyline points="9 15 12 18 15 15"></polyline>
+                </svg>
+                <span>Exporter en PDF</span>
+            </a>
+            <button type="button" class="btn btn-print" onclick="window.print()">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <polyline points="6 9 6 2 18 2 18 9"></polyline>
+                    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                    <rect x="6" y="14" width="12" height="8"></rect>
+                </svg>
+                <span>Imprimer</span>
+            </button>
+            <button type="button" class="theme-toggle" aria-pressed="true">
+                <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4"></circle>
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+                </svg>
+                <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                </svg>
+                <span class="theme-toggle-label">Mode jour</span>
+            </button>
+        </div>
+    </div>
+
+    <article class="archive-sheet">
+        <header class="sheet-header">
+            <div>
+                <p class="eyebrow">Cold Chain Monitoring — Archivage</p>
+                <h1>Incident #{{ incident.id }}</h1>
+                <p class="sheet-subtitle">Fiche détaillée d'archivage et suivi des acquittements</p>
+            </div>
+            <div class="header-badges">
+                {% if incident.en_cours %}
+                    <span class="badge badge-en-cours"><span class="status-dot"></span>En cours</span>
+                {% else %}
+                    <span class="badge badge-cloture"><span class="status-dot"></span>Clôturé</span>
+                {% endif %}
+                <span class="ack-count-pill">{{ nb_acquittements }} / 3 acquittement{{ nb_acquittements|pluralize }}</span>
+            </div>
+        </header>
+
+        <section class="section">
+            <h2 class="section-title">Informations générales</h2>
+            <div class="info-grid">
+                <div class="info-item">
+                    <div class="info-label">Numéro de l'incident</div>
+                    <div class="info-value">#{{ incident.id }}</div>
+                </div>
+                <div class="info-item">
+                    <div class="info-label">Durée</div>
+                    <div class="info-value">{{ duree_str }}</div>
+                </div>
+                <div class="info-item">
+                    <div class="info-label">Date de début</div>
+                    <div class="info-value">{{ debut_str }}</div>
+                </div>
+                <div class="info-item">
+                    <div class="info-label">Date de fin</div>
+                    <div class="info-value">{{ fin_str|default:"Non clôturé" }}</div>
+                </div>
+            </div>
+        </section>
+
+        <section class="section">
+            <h2 class="section-title">Températures enregistrées</h2>
+            <div class="temp-grid">
+                <div class="temp-card temp-min">
+                    <div class="temp-label">Température min</div>
+                    <div class="temp-value">{{ incident.temperature_min }} °C</div>
+                </div>
+                <div class="temp-card temp-max">
+                    <div class="temp-label">Température max</div>
+                    <div class="temp-value">{{ incident.temperature_max }} °C</div>
+                </div>
+            </div>
+        </section>
+
+        <section class="section">
+            <h2 class="section-title">Opérateurs ayant acquitté &amp; leurs messages</h2>
+            {% if operateurs_acquittes %}
+                <div class="operators-list">
+                    {% for op in operateurs_acquittes %}
+                        <div class="operator-card">
+                            <div class="operator-head">
+                                <div class="operator-identity">
+                                    <span class="op-code">{{ op.code }}</span>
+                                    <span class="op-name">{{ op.nom }}</span>
+                                    <span class="op-role">· {{ op.role_display }}</span>
+                                </div>
+                                <span class="ack-badge">Acquitté</span>
+                            </div>
+                            {% if op.message %}
+                                <p class="operator-message">{{ op.message }}</p>
+                            {% else %}
+                                <p class="operator-message is-empty">Aucun message laissé.</p>
+                            {% endif %}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <div class="empty-ack">
+                    Aucun opérateur n'a encore acquitté cet incident.
+                </div>
+            {% endif %}
+
+            {% if operateurs_en_attente %}
+                <div class="pending-line">
+                    <strong>En attente d'acquittement :</strong>
+                    {% for op in operateurs_en_attente %}
+                        {{ op.code }} ({{ op.nom }}){% if not forloop.last %}, {% endif %}
+                    {% endfor %}
+                </div>
+            {% endif %}
+        </section>
+    </article>
+
+    {% if peut_acquitter %}
+        <section class="ack-box no-print">
+            <h2 class="section-title">Acquitter cet incident ({{ profil.get_role_display }})</h2>
+            <form class="ack-form" method="post" action="{% url 'ack' incident.pk %}">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="archivage">
+                <textarea name="message" placeholder="Votre message d'intervention..."></textarea>
+                <div class="ack-form-footer">
+                    <button type="submit" class="btn btn-primary">Valider l'acquittement</button>
+                </div>
+            </form>
+        </section>
+    {% endif %}
+</div>
+<script src="/static/js/theme.js"></script>
+</body>
+</html>
