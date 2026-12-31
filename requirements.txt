@@ -1,0 +1,6 @@
+Django>=6.1,<7.0
+djangorestframework>=3.18,<4.0
+pyTelegramBotAPI>=4.38,<5.0
+requests>=2.34,<3.0
+tzdata>=2026.6
+paho-mqtt>=2.0,<3.0

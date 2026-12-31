@@ -18,5 +18,7 @@ urlpatterns = [
     path("incidents/<int:pk>/archivage/", views.archivage, name="archivage"),
     path("incidents/<int:pk>/pdf/", views.incident_pdf, name="incident_pdf"),
     path("incidents/<int:pk>/ack/", views.acquitter, name="ack"),
+    path("incidents/ack/<str:token>/", views.ack_by_token, name="ack_by_token"),
+    path("telegram/webhook/", views.telegram_webhook, name="telegram_webhook"),
 
     ]

@@ -1,10 +1,23 @@
 from datetime import timedelta
+import json
+from unittest.mock import MagicMock, patch
+
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.core.cache import cache
+from django.db import IntegrityError
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Incident, Operateur
+from .models import Dht11, Incident, Operateur, Seuils
+from .services import (
+    envoyer_email,
+    envoyer_telegram,
+    generer_token_acquittement,
+    get_ceo_telegram_token,
+    get_destinataire_selon_compteur,
+    traiter_mesure,
+)
 
 User = get_user_model()
 
@@ -164,3 +177,311 @@ class IncidentArchivageTests(TestCase):
         self.client.force_login(self.user_plain)
         self.assertEqual(self.client.get(archive_url).status_code, 403)
         self.assertEqual(self.client.get(pdf_url).status_code, 403)
+
+
+class EscaladeAlertesTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        Seuils(low_limit=2, high_limit=8).save()
+
+        self.user_tech = User.objects.create_user(
+            username="tech1",
+            password="pw",
+            email="tech1@example.com",
+            first_name="Salma",
+            last_name="Benali",
+        )
+        self.op_tech = Operateur.objects.create(
+            user=self.user_tech,
+            role=Operateur.Role.TECH,
+            telephone="0600000001",
+            token_telegram="TECH-TOKEN-NOT-USED",
+            chat_id_telegram="111111",
+        )
+
+        self.user_mgr = User.objects.create_user(
+            username="mgr1",
+            password="pw",
+            email="mgr1@example.com",
+            first_name="Karim",
+            last_name="Idrissi",
+        )
+        self.op_mgr = Operateur.objects.create(
+            user=self.user_mgr,
+            role=Operateur.Role.MANAGER,
+            telephone="0600000002",
+            token_telegram="MGR-TOKEN-NOT-USED",
+            chat_id_telegram="222222",
+        )
+
+        self.user_ceo = User.objects.create_user(
+            username="ceo1",
+            password="pw",
+            email="ceo1@example.com",
+            first_name="Nadia",
+            last_name="Amrani",
+        )
+        self.op_ceo = Operateur.objects.create(
+            user=self.user_ceo,
+            role=Operateur.Role.CEO,
+            telephone="0600000003",
+            token_telegram="FAKE-CEO-BOT-TOKEN",
+            chat_id_telegram="333333",
+        )
+
+    def _creer_mesure(self, temp, hum=55.0):
+        return Dht11.objects.create(temp=temp, hum=hum)
+
+    def test_get_destinataire_selon_compteur(self):
+        self.assertIsNone(get_destinataire_selon_compteur(0))
+        self.assertEqual(get_destinataire_selon_compteur(1), Operateur.Role.TECH)
+        self.assertEqual(get_destinataire_selon_compteur(3), Operateur.Role.TECH)
+        self.assertEqual(get_destinataire_selon_compteur(4), Operateur.Role.MANAGER)
+        self.assertEqual(get_destinataire_selon_compteur(6), Operateur.Role.MANAGER)
+        self.assertEqual(get_destinataire_selon_compteur(7), Operateur.Role.CEO)
+        self.assertEqual(get_destinataire_selon_compteur(15), Operateur.Role.CEO)
+
+    @patch("DHT.services.envoyer_telegram")
+    @patch("DHT.services.envoyer_email")
+    def test_compteur_1_alerte_technical_fridge_manager_avec_token_ceo(
+        self, mock_email, mock_telegram
+    ):
+        traiter_mesure(self._creer_mesure(12.5))
+
+        incident = Incident.objects.get(en_cours=True)
+        self.assertEqual(incident.compteur, 1)
+        self.assertEqual(incident.dernier_palier_alerte, Operateur.Role.TECH)
+
+        mock_email.assert_called_once()
+        self.assertEqual(mock_email.call_args.args[0], self.user_tech)
+        self.assertIn("Accuser réception", mock_email.call_args.args[1])
+
+        mock_telegram.assert_called_once()
+        self.assertEqual(mock_telegram.call_args.args[0], self.user_tech)
+        self.assertEqual(mock_telegram.call_args.kwargs["token"], "FAKE-CEO-BOT-TOKEN")
+
+    @patch("DHT.services.envoyer_telegram")
+    @patch("DHT.services.envoyer_email")
+    def test_escalade_compteur_4_manager_et_compteur_7_ceo_sans_doublons(
+        self, mock_email, mock_telegram
+    ):
+        # Mesures 1, 2, 3 : palier TECH (une seule alerte au compteur 1)
+        for _ in range(3):
+            traiter_mesure(self._creer_mesure(11.0))
+
+        incident = Incident.objects.get(en_cours=True)
+        self.assertEqual(incident.compteur, 3)
+        self.assertEqual(mock_email.call_count, 1)
+        self.assertEqual(mock_telegram.call_count, 1)
+
+        # Mesure 4 : passage au palier MANAGER (alerte déclenchée)
+        traiter_mesure(self._creer_mesure(12.0))
+        incident.refresh_from_db()
+        self.assertEqual(incident.compteur, 4)
+        self.assertEqual(incident.dernier_palier_alerte, Operateur.Role.MANAGER)
+        self.assertEqual(mock_email.call_count, 2)
+        self.assertEqual(mock_email.call_args.args[0], self.user_mgr)
+        self.assertEqual(mock_telegram.call_args.args[0], self.user_mgr)
+        self.assertEqual(mock_telegram.call_args.kwargs["token"], "FAKE-CEO-BOT-TOKEN")
+
+        # Mesures 5 et 6 : toujours palier MANAGER (pas de doublon)
+        traiter_mesure(self._creer_mesure(12.5))
+        traiter_mesure(self._creer_mesure(13.0))
+        incident.refresh_from_db()
+        self.assertEqual(incident.compteur, 6)
+        self.assertEqual(mock_email.call_count, 2)
+        self.assertEqual(mock_telegram.call_count, 2)
+
+        # Mesure 7 : passage au palier CEO (alerte déclenchée)
+        traiter_mesure(self._creer_mesure(14.0))
+        incident.refresh_from_db()
+        self.assertEqual(incident.compteur, 7)
+        self.assertEqual(incident.dernier_palier_alerte, Operateur.Role.CEO)
+        self.assertEqual(mock_email.call_count, 3)
+        self.assertEqual(mock_email.call_args.args[0], self.user_ceo)
+        self.assertEqual(mock_telegram.call_args.args[0], self.user_ceo)
+        self.assertEqual(mock_telegram.call_args.kwargs["token"], "FAKE-CEO-BOT-TOKEN")
+
+        # Mesure 8 : toujours palier CEO (pas de doublon)
+        traiter_mesure(self._creer_mesure(15.0))
+        incident.refresh_from_db()
+        self.assertEqual(incident.compteur, 8)
+        self.assertEqual(mock_email.call_count, 3)
+        self.assertEqual(mock_telegram.call_count, 3)
+
+    def test_plusieurs_utilisateurs_meme_role_interdit(self):
+        user_tech2 = User.objects.create_user(
+            username="tech2",
+            password="pw",
+            email="tech2@example.com",
+        )
+        with self.assertRaises(IntegrityError):
+            Operateur.objects.create(
+                user=user_tech2,
+                role=Operateur.Role.TECH,
+                telephone="0600000011",
+                chat_id_telegram="111222",
+            )
+
+    @patch("DHT.services.envoyer_telegram")
+    @patch("DHT.services.envoyer_email")
+    def test_remise_a_zero_compteur_fin_incident(self, mock_email, mock_telegram):
+        traiter_mesure(self._creer_mesure(12.0))
+        traiter_mesure(self._creer_mesure(13.0))
+        incident = Incident.objects.get(en_cours=True)
+        self.assertEqual(incident.compteur, 2)
+
+        # Retour dans les seuils [2, 8]
+        traiter_mesure(self._creer_mesure(5.0))
+        incident.refresh_from_db()
+        self.assertFalse(incident.en_cours)
+        self.assertEqual(incident.compteur, 0)
+        self.assertIsNotNone(incident.fin)
+
+        # Un nouvel incident doit recommencer à compteur = 1 et notifier TECH
+        traiter_mesure(self._creer_mesure(1.0))
+        nouvel_incident = Incident.objects.get(en_cours=True)
+        self.assertNotEqual(nouvel_incident.pk, incident.pk)
+        self.assertEqual(nouvel_incident.compteur, 1)
+        self.assertEqual(mock_email.call_count, 2)
+        self.assertEqual(mock_telegram.call_count, 2)
+
+    @patch("DHT.services.telebot")
+    @patch("DHT.services.send_mail")
+    def test_echec_envoi_email_et_telegram_sans_plantage(
+        self, mock_send_mail, mock_telebot
+    ):
+        mock_send_mail.side_effect = RuntimeError("SMTP indisponible")
+        mock_bot = MagicMock()
+        mock_bot.send_message.side_effect = RuntimeError("Telegram injoignable")
+        mock_telebot.TeleBot.return_value = mock_bot
+
+        with self.assertLogs("DHT.services", level="ERROR") as logs:
+            traiter_mesure(self._creer_mesure(14.0))
+
+        # Le traitement ne plante pas et l'incident est correctement enregistré
+        incident = Incident.objects.get(en_cours=True)
+        self.assertEqual(incident.compteur, 1)
+        self.assertEqual(incident.dernier_palier_alerte, Operateur.Role.TECH)
+        self.assertTrue(mock_send_mail.called)
+        # Vérifier que TeleBot a été instancié avec le token du CEO (et non celui du TECH)
+        mock_telebot.TeleBot.assert_called_once_with("FAKE-CEO-BOT-TOKEN", threaded=False)
+        self.assertTrue(mock_bot.send_message.called)
+        # Vérifier que les deux échecs ont bien été loggués
+        joined_logs = "\n".join(logs.output)
+        self.assertIn("Échec d'envoi de l'e-mail", joined_logs)
+        self.assertIn("Échec d'envoi Telegram", joined_logs)
+        # Le token ne doit jamais apparaître dans les logs d'erreur
+        self.assertNotIn("FAKE-CEO-BOT-TOKEN", joined_logs)
+
+    @override_settings(TELEGRAM_TOKEN="SETTINGS-FALLBACK-TOKEN")
+    def test_get_ceo_telegram_token_fallback_env(self):
+        self.op_ceo.token_telegram = ""
+        self.op_ceo.save(update_fields=["token_telegram"])
+        with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "ENV-CEO-TOKEN"}):
+            self.assertEqual(get_ceo_telegram_token(), "ENV-CEO-TOKEN")
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(get_ceo_telegram_token(), "SETTINGS-FALLBACK-TOKEN")
+
+    def test_accuse_reception_par_lien_email(self):
+        incident = Incident.objects.create(
+            debut=timezone.now() - timedelta(minutes=5),
+            en_cours=True,
+            temperature_min=1.0,
+            temperature_max=10.5,
+            compteur=1,
+        )
+        url = reverse(
+            "ack_by_token",
+            args=[generer_token_acquittement(incident, self.user_tech, Operateur.Role.TECH)],
+        )
+
+        # GET affiche le formulaire sans acquitter automatiquement (anti-scanner mail)
+        resp_get = self.client.get(url)
+        self.assertEqual(resp_get.status_code, 200)
+        incident.refresh_from_db()
+        self.assertFalse(incident.ack1)
+
+        # POST enregistre l'accusé de réception
+        resp_post = self.client.post(url, {"message": "Intervention depuis e-mail"})
+        self.assertEqual(resp_post.status_code, 200)
+        incident.refresh_from_db()
+        self.assertTrue(incident.ack1)
+        self.assertEqual(incident.message1, "Intervention depuis e-mail")
+
+        # Token invalide rejeté
+        resp_bad = self.client.get(reverse("ack_by_token", args=["token-invalide"]))
+        self.assertEqual(resp_bad.status_code, 400)
+
+    @patch("DHT.views.repondre_callback_telegram")
+    def test_accuse_reception_par_telegram_webhook(self, mock_reply):
+        incident = Incident.objects.create(
+            debut=timezone.now() - timedelta(minutes=5),
+            en_cours=True,
+            temperature_min=1.0,
+            temperature_max=11.0,
+            compteur=1,
+        )
+        webhook_url = reverse("telegram_webhook")
+
+        # Chat ID inconnu -> 403
+        bad_update = {
+            "callback_query": {
+                "id": "cb-1",
+                "from": {"id": 999999},
+                "data": f"ack:{incident.pk}:TECH",
+            }
+        }
+        resp_forbidden = self.client.post(
+            webhook_url,
+            data=json.dumps(bad_update),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_forbidden.status_code, 403)
+        incident.refresh_from_db()
+        self.assertFalse(incident.ack1)
+
+        # Chat ID du TECH -> acquittement enregistré
+        ok_update = {
+            "callback_query": {
+                "id": "cb-2",
+                "from": {"id": int(self.op_tech.chat_id_telegram)},
+                "data": f"ack:{incident.pk}:TECH",
+            }
+        }
+        resp_ok = self.client.post(
+            webhook_url,
+            data=json.dumps(ok_update),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_ok.status_code, 200)
+        incident.refresh_from_db()
+        self.assertTrue(incident.ack1)
+        self.assertIn("Telegram", incident.message1)
+        self.assertTrue(mock_reply.called)
+
+    @patch("DHT.services.telebot")
+    def test_envoyer_telegram_succes_et_format_payload(self, mock_telebot):
+        mock_bot = MagicMock()
+        mock_telebot.TeleBot.return_value = mock_bot
+
+        ok = envoyer_telegram(self.user_tech, "Test alerte")
+        self.assertTrue(ok)
+        mock_telebot.TeleBot.assert_called_once_with("FAKE-CEO-BOT-TOKEN", threaded=False)
+        mock_bot.send_message.assert_called_once_with(
+            self.op_tech.chat_id_telegram,
+            "Test alerte",
+        )
+
+    @patch("DHT.services.send_mail")
+    def test_envoyer_email_avec_bouton_html(self, mock_send_mail):
+        ok = envoyer_email(
+            self.user_tech,
+            "Message texte",
+            subject="Sujet test",
+            ack_url="https://example.test/incidents/ack/abc/",
+        )
+        self.assertTrue(ok)
+        kwargs = mock_send_mail.call_args.kwargs
+        self.assertEqual(kwargs["recipient_list"], ["tech1@example.com"])
+        self.assertIn("https://example.test/incidents/ack/abc/", kwargs["html_message"])

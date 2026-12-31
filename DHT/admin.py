@@ -1,8 +1,14 @@
 from django.contrib import admin
-from .models import Dht11, Incident, Operateur
+from .models import Device, Dht11, Incident, Operateur, Seuils
+
 admin.site.register([Dht11, Incident, Operateur])
-from django.contrib import admin
-from .models import Seuils
+
+
+@admin.register(Device)
+class DeviceAdmin(admin.ModelAdmin):
+    list_display = ("device_id", "nom", "derniere_reception", "created_at")
+    search_fields = ("device_id", "nom")
+    readonly_fields = ("derniere_reception", "created_at")
 
 
 @admin.register(Seuils)
@@ -14,8 +20,3 @@ class SeuilsAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
-
-
-from django.contrib import admin
-
-# Register your models here.

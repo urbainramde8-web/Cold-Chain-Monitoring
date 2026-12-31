@@ -8,13 +8,23 @@ function getChartThemeColors() {
         tick: styles.getPropertyValue("--chart-tick").trim() || (isLight ? "#4b5563" : "#9ca3af"),
         legend: styles.getPropertyValue("--chart-legend").trim() || (isLight ? "#111827" : "#e5e5e5"),
         line: isLight ? "#2563eb" : "#38bdf8",
+        areaTop: isLight ? "rgba(37, 99, 235, 0.30)" : "rgba(56, 189, 248, 0.32)",
+        areaBottom: isLight ? "rgba(37, 99, 235, 0.0)" : "rgba(56, 189, 248, 0.0)",
     };
+}
+
+function createAreaGradient(ctx, chartArea, topColor, bottomColor) {
+    const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+    gradient.addColorStop(0, topColor);
+    gradient.addColorStop(1, bottomColor);
+    return gradient;
 }
 
 function applyChartTheme(chart) {
     if (!chart) return;
     const c = getChartThemeColors();
     chart.data.datasets[0].borderColor = c.line;
+    chart.data.datasets[0].pointBackgroundColor = c.line;
     chart.options.plugins.legend.labels.color = c.legend;
     chart.options.scales.x.ticks.color = c.tick;
     chart.options.scales.x.grid.color = c.grid;
@@ -108,12 +118,28 @@ async function loadHumHistory() {
                     data: hums,
                     borderColor: c.line,
                     borderWidth: 2,
-                    fill: false
+                    pointRadius: 0,
+                    pointHoverRadius: 4,
+                    pointHitRadius: 12,
+                    pointBackgroundColor: c.line,
+                    fill: true,
+                    backgroundColor(context) {
+                        const { ctx, chartArea } = context.chart;
+                        const theme = getChartThemeColors();
+                        if (!chartArea) {
+                            return theme.areaTop;
+                        }
+                        return createAreaGradient(ctx, chartArea, theme.areaTop, theme.areaBottom);
+                    }
                 }]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                interaction: {
+                    mode: "index",
+                    intersect: false
+                },
                 plugins: {
                     legend: {
                         labels: { color: c.legend }

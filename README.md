@@ -1,4 +1,6 @@
 # Cold Chain Monitoring Web App
+Développé par Ramdé Urbain et Betane Hafsa. 
+Suppervié par Pr. El Moussati Ai
 
 Application web de surveillance de la chaîne du froid, développée avec **Django**. Elle collecte les mesures de température et d'humidité, les affiche en temps réel, prévoit la température à court terme et alerte les opérateurs en cas d'incident.
 
@@ -14,6 +16,7 @@ Application web de surveillance de la chaîne du froid, développée avec **Djan
 - [Configuration](#configuration)
 - [Utilisation](#utilisation)
 - [API d'acquisition des données](#api-dacquisition-des-données)
+- [Acquisition MQTT](#acquisition-mqtt)
 - [Tests](#tests)
 - [Structure du projet](#structure-du-projet)
 - [Contribuer](#contribuer)
@@ -170,15 +173,13 @@ Ouvrez **Administration → Utilisateurs** pour créer, modifier ou désactiver 
 Les capteurs envoient leurs mesures par requête HTTP POST.
 
 ```http
-POST /api/measurements/
+POST /api/post/
 Content-Type: application/json
 Authorization: Token <DEVICE_TOKEN>
 
 {
-  "device_id": "fridge-01",
-  "temperature": 5.4,
-  "humidity": 62.1,
-  "timestamp": "2026-12-29T10:15:00Z"
+  "temp": 5.4,
+  "hum": 62.1,
 }
 ```
 
@@ -194,6 +195,72 @@ curl -X POST http://127.0.0.1:8000/api/measurements/ \
 Réponse attendue : `201 Created`.
 
 > Adaptez l'URL, le format et le mode d'authentification à votre implémentation.
+
+## Acquisition MQTT
+
+En complément de l'endpoint HTTP (`POST /api/post`), la commande Django `mqtt_listener`
+écoute les mesures publiées en QoS 0 par les nœuds **ESP8266 + DHT11** sur un broker
+**Mosquitto** et appelle la même fonction métier `DHT.services.traiter_mesure`.
+
+### 1. Installer Mosquitto
+
+- **Ubuntu / Debian** :
+  ```bash
+  sudo apt update && sudo apt install -y mosquitto mosquitto-clients
+  sudo systemctl enable --now mosquitto
+  ```
+- **macOS (Homebrew)** :
+  ```bash
+  brew install mosquitto
+  brew services start mosquitto
+  ```
+- **Windows** : installer Eclipse Mosquitto depuis [mosquitto.org/download](https://mosquitto.org/download/),
+  puis démarrer le service `Mosquitto Broker` (ou exécuter `mosquitto -v` dans un terminal).
+
+### 2. Configurer les variables d'environnement
+
+Copiez `.env.example` vers `.env` et renseignez les paramètres MQTT :
+
+```env
+MQTT_HOST=localhost
+MQTT_PORT=1883
+MQTT_USER=
+MQTT_PASSWORD=
+MQTT_TOPIC=sensors/+/dht11
+MQTT_USE_TLS=False
+```
+
+| Variable | Défaut | Description |
+|---|---|---|
+| `MQTT_HOST` | *(obligatoire)* | Adresse IP ou nom d'hôte du broker Mosquitto |
+| `MQTT_PORT` | `1883` | Port TCP du broker |
+| `MQTT_USER` | *(vide)* | Nom d'utilisateur MQTT (optionnel) |
+| `MQTT_PASSWORD` | *(vide)* | Mot de passe MQTT (optionnel) |
+| `MQTT_TOPIC` | `sensors/+/dht11` | Filtre de topic d'abonnement |
+| `MQTT_USE_TLS` | `False` | Active TLS si `True` |
+
+### 3. Lancer le listener MQTT
+
+Dans un processus séparé du serveur web Django :
+
+```bash
+python manage.py migrate
+python manage.py mqtt_listener
+```
+
+Comportement clé :
+- Le `device_id` est extrait du **2e segment** du topic (`sensors/<device_id>/dht11`).
+- L'horodatage enregistré correspond à l'**heure de réception du serveur en UTC**.
+- Les payloads invalides (JSON invalide, champ manquant/non numérique, température hors `[-40, 80]` °C, humidité hors `[0, 100]` %) sont ignorés et journalisés sans arrêter le listener.
+- Un `device_id` inconnu déclenche un log `WARNING` et crée automatiquement l'enregistrement `Device` (avec suivi de `derniere_reception` pour détecter ultérieurement un capteur silencieux).
+- Le topic de commande LED `devices/<device_id>/cmd/led` (`ON` / `OFF`) est réservé et non utilisé par ce listener.
+
+### 4. Tester avec `mosquitto_pub`
+
+```bash
+mosquitto_pub -h localhost -t sensors/esp8266-001/dht11 \
+  -m '{"temperature":5.4,"humidity":62.1}'
+```
 
 ## Tests
 

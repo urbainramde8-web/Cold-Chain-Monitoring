@@ -1,23 +1,34 @@
 
 # views.py
 import csv
+import json
+import os
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core import signing
 from django.shortcuts import render
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.utils import timezone
 from .models import Dht11
 from .models import Incident, Operateur
-from .services import filter_mesures_by_dates
+from .services import (
+    ROLE_TO_ACK,
+    enregistrer_acquittement,
+    filter_mesures_by_dates,
+    repondre_callback_telegram,
+    verifier_token_acquittement,
+)
 from .pdf_export import generate_incident_pdf
 from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect
 from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 
 
 from django.contrib.auth.decorators import login_required
 
-ROLE_TO_ACK = {"TECH": 1, "MANAGER": 2, "CEO": 3}
 ACK_LABELS = {
     1: ("OP1", "TECH"),
     2: ("OP2", "MANAGER"),
@@ -309,19 +320,132 @@ def acquitter(request, pk):
     if profil is None:
         return HttpResponseForbidden("Profil requis")
     i = get_object_or_404(Incident, pk=pk)
-    if not i.en_cours:
-        return HttpResponseForbidden("Incident clôturé : acquittement impossible")
-    n = ROLE_TO_ACK[profil.role]
-    ack = f"ack{n}"
-    msg = f"message{n}"
-    if getattr(i, ack):
-        return HttpResponseForbidden("Déjà acquitté")
-    setattr(i, ack, True)
-    setattr(i, msg, request.POST.get("message", ""))
-    i.save(update_fields=[ack, msg])
+    ok, detail = enregistrer_acquittement(
+        i,
+        profil.role,
+        message=request.POST.get("message", ""),
+    )
+    if not ok:
+        return HttpResponseForbidden(detail)
     next_page = request.POST.get("next")
     if next_page == "dashboard":
         return redirect("dashboard")
     if next_page == "archivage":
         return redirect("archivage", pk=i.pk)
     return redirect("incidents")
+
+
+def ack_by_token(request, token):
+    """Permet d'accuser réception d'un incident depuis un lien signé (e-mail ou Telegram)."""
+    try:
+        payload = verifier_token_acquittement(token)
+        incident_id = int(payload["incident_id"])
+        role = payload["role"]
+        user_id = payload.get("user_id")
+    except (signing.BadSignature, signing.SignatureExpired, KeyError, TypeError, ValueError):
+        return HttpResponseBadRequest("Lien d'accusé de réception invalide ou expiré.")
+
+    if role not in ROLE_TO_ACK:
+        return HttpResponseBadRequest("Rôle invalide.")
+
+    incident = get_object_or_404(Incident, pk=incident_id)
+    User = get_user_model()
+    user = User.objects.filter(pk=user_id).first() if user_id is not None else None
+    user_label = (user.get_full_name() or user.username) if user else role
+    role_label = dict(Operateur.Role.choices).get(role, role)
+    ack_num = ROLE_TO_ACK[role]
+    deja_acquitte = bool(getattr(incident, f"ack{ack_num}"))
+
+    context = {
+        "incident": incident,
+        "role_label": role_label,
+        "user_label": user_label,
+        "deja_acquitte": deja_acquitte,
+        "confirmation": None,
+        "erreur": None,
+    }
+
+    if request.method == "POST":
+        commentaire = (request.POST.get("message") or "").strip()
+        if not commentaire:
+            commentaire = f"Acquitté via lien d'alerte ({user_label})."
+        ok, detail = enregistrer_acquittement(incident, role, message=commentaire)
+        if ok:
+            context["deja_acquitte"] = True
+            context["confirmation"] = "Votre accusé de réception a bien été enregistré."
+        else:
+            context["erreur"] = detail
+            status_code = 403 if not incident.en_cours else 200
+            return render(request, "ack_email.html", context, status=status_code)
+
+    return render(request, "ack_email.html", context)
+
+
+@csrf_exempt
+@require_POST
+def telegram_webhook(request):
+    """Webhook Telegram traitant le bouton inline « Accuser réception »."""
+    webhook_secret = (
+        getattr(settings, "TELEGRAM_WEBHOOK_SECRET", "")
+        or os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+    ).strip()
+    if webhook_secret:
+        header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if header_secret != webhook_secret:
+            return JsonResponse({"ok": False, "detail": "Secret webhook invalide"}, status=403)
+
+    try:
+        update = json.loads(request.body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({"ok": False, "detail": "JSON invalide"}, status=400)
+
+    callback_query = update.get("callback_query")
+    if not callback_query:
+        return JsonResponse({"ok": True, "ignored": True})
+
+    callback_id = callback_query.get("id")
+    data = (callback_query.get("data") or "").strip()
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "ack":
+        return JsonResponse({"ok": True, "ignored": True})
+
+    try:
+        incident_id = int(parts[1])
+    except ValueError:
+        repondre_callback_telegram(callback_id, "Identifiant d'incident invalide.")
+        return JsonResponse({"ok": False, "detail": "Identifiant d'incident invalide"}, status=400)
+
+    role = parts[2]
+    if role not in ROLE_TO_ACK:
+        repondre_callback_telegram(callback_id, "Rôle invalide.")
+        return JsonResponse({"ok": False, "detail": "Rôle invalide"}, status=400)
+
+    sender = callback_query.get("from") or {}
+    chat = (callback_query.get("message") or {}).get("chat") or {}
+    chat_id = sender.get("id") or chat.get("id")
+    if chat_id is None:
+        repondre_callback_telegram(callback_id, "Utilisateur Telegram non identifié.")
+        return JsonResponse({"ok": False, "detail": "Utilisateur non identifié"}, status=403)
+
+    operateur = (
+        Operateur.objects.select_related("user")
+        .filter(chat_id_telegram=str(chat_id), role=role)
+        .first()
+    )
+    if operateur is None:
+        repondre_callback_telegram(callback_id, "Action non autorisée pour ce compte.")
+        return JsonResponse({"ok": False, "detail": "Non autorisé"}, status=403)
+
+    incident = Incident.objects.filter(pk=incident_id).first()
+    if incident is None:
+        repondre_callback_telegram(callback_id, "Incident introuvable.")
+        return JsonResponse({"ok": False, "detail": "Incident introuvable"}, status=404)
+
+    display_name = _operator_display_name(operateur)
+    ok, detail = enregistrer_acquittement(
+        incident,
+        role,
+        message=f"Acquitté via Telegram ({display_name}).",
+    )
+    repondre_callback_telegram(callback_id, "✅ Incident acquitté." if ok else detail)
+    return JsonResponse({"ok": ok, "detail": detail})
