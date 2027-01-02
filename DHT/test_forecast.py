@@ -11,6 +11,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from .forecast import run_forecast
@@ -174,3 +175,93 @@ class ForecastApiTests(TestCase):
         self.assertEqual(data["breach_start_min"], 40)
         self.assertEqual(self.client.get("/graph_temp/").status_code, 200)
         self.assertContains(self.client.get("/"), "forecast-box")
+
+
+@patch("DHT.services.envoyer_push", return_value=0)
+@patch("DHT.services.envoyer_telegram", return_value=False)
+@patch("DHT.services.envoyer_email", return_value=True)
+class PostForecastIntegrationTests(TestCase):
+    url = reverse("api_post")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        override = override_settings(MODELS_DIR=folder.name)
+        override.enable()
+        self.addCleanup(override.disable)
+        joblib.dump(
+            {
+                "step_min": 20,
+                "columns": list(make_features_core(frame([4.0] * 30)).columns),
+                "models": {m: FakeModel(m / 20) for m in range(20, 121, 20)},
+            },
+            os.path.join(folder.name, "forecast_core_default.joblib"),
+        )
+        user = get_user_model().objects.create_user("tech", "tech@example.com")
+        Operateur.objects.create(user=user, role=Operateur.Role.TECH, telephone="0")
+
+    def test_prevision_creee_apres_post_et_aucune_alerte_par_defaut(self, email, telegram, push):
+        response = self.client.post(
+            self.url,
+            data={"temp": 5.0, "hum": 60.0},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(Dht11.objects.count(), 1)
+        self.assertEqual(Forecast.objects.count(), 1)
+
+        forecast = Forecast.objects.get()
+        self.assertEqual(forecast.device_id, "default")
+        self.assertTrue(forecast.breach_expected)
+        self.assertFalse(forecast.alert_sent)
+        email.assert_not_called()
+        telegram.assert_not_called()
+        push.assert_not_called()
+
+    def test_post_reussit_si_prevision_echoue(self, email, telegram, push):
+        with patch("DHT.api.run_forecast", side_effect=RuntimeError("erreur prévision")):
+            with self.assertLogs("DHT.api", level="ERROR") as logs:
+                response = self.client.post(
+                    self.url,
+                    data={"temp": 5.0, "hum": 60.0},
+                    content_type="application/json",
+                )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(Dht11.objects.count(), 1)
+        self.assertEqual(Forecast.objects.count(), 0)
+        self.assertTrue(any("erreur prévision" in msg for msg in logs.output))
+        email.assert_not_called()
+
+    @override_settings(PREVENTIVE_ALERT_ENABLED=True)
+    def test_alerte_preventive_envoyee_si_activee_et_post_survit_si_alerte_echoue(self, email, telegram, push):
+        response = self.client.post(
+            self.url,
+            data={"temp": 5.0, "hum": 60.0},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(Forecast.objects.get().alert_sent)
+        email.assert_called_once()
+
+        with patch("DHT.api.send_preventive_alert", side_effect=RuntimeError("erreur alerte")):
+            with self.assertLogs("DHT.api", level="ERROR") as logs:
+                response2 = self.client.post(
+                    self.url,
+                    data={"temp": 5.0, "hum": 60.0},
+                    content_type="application/json",
+                )
+        self.assertEqual(response2.status_code, 201)
+        self.assertEqual(Dht11.objects.count(), 2)
+        self.assertTrue(any("erreur alerte" in msg for msg in logs.output))
+
+    @override_settings(FORECAST_ON_MEASURE=False)
+    def test_pas_de_prevision_si_desactivee(self, email, telegram, push):
+        response = self.client.post(
+            self.url,
+            data={"temp": 5.0, "hum": 60.0},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(Dht11.objects.count(), 1)
+        self.assertEqual(Forecast.objects.count(), 0)
+        email.assert_not_called()

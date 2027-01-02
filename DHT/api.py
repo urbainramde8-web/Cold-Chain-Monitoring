@@ -1,11 +1,19 @@
-from .models import Dht11
-from .serializers import DHT11serialize
+import logging
+
+from django.conf import settings
+from django.db import transaction
+from rest_framework import generics, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
-from rest_framework import status, generics
 from rest_framework.response import Response
-from django.db import transaction
-from .services import traiter_mesure, filter_mesures_by_dates
+
+from .forecast import run_forecast, send_preventive_alert
+from .ml.features import DEFAULT_DEVICE_ID
+from .models import Dht11, Seuils
+from .serializers import DHT11serialize
+from .services import filter_mesures_by_dates, traiter_mesure
+
+logger = logging.getLogger(__name__)
 
 
 @api_view(['GET'])
@@ -20,6 +28,7 @@ def Dlist(request):
     data = DHT11serialize(qs, many=True).data
     return Response({'data': data})
 
+
 class Dhtviews(generics.CreateAPIView):
 
     queryset = Dht11.objects.all()
@@ -29,3 +38,16 @@ class Dhtviews(generics.CreateAPIView):
     def perform_create(self, serializer):
         mesure = serializer.save()
         traiter_mesure(mesure)
+        if getattr(settings, "FORECAST_ON_MEASURE", True):
+            device_id = (mesure.device_id or "").strip() or DEFAULT_DEVICE_ID
+            try:
+                with transaction.atomic():
+                    tmin, tmax = Seuils.get_limits()
+                    forecast = run_forecast(device_id, tmin, tmax)
+                    if forecast and getattr(settings, "PREVENTIVE_ALERT_ENABLED", False):
+                        send_preventive_alert(forecast, tmin, tmax)
+            except Exception:
+                logger.exception(
+                    "Échec de la prévision ou de l'alerte préventive pour '%s'.",
+                    device_id,
+                )

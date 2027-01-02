@@ -15,6 +15,9 @@ Application web de surveillance de la chaîne du froid, développée avec **Djan
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Utilisation](#utilisation)
+- [Graphique de température et prévision](#graphique-de-température-et-prévision)
+- [Graphique et historique d'humidité](#graphique-et-historique-dhumidité)
+- [Suivi et archivage des incidents](#suivi-et-archivage-des-incidents)
 - [API d'acquisition des données](#api-dacquisition-des-données)
 - [Acquisition MQTT](#acquisition-mqtt)
 - [Déploiement avec Docker](#déploiement-avec-docker)
@@ -32,17 +35,19 @@ Cette application permet de superviser des enceintes réfrigérées (réfrigéra
 ## Fonctionnalités
 
 - Acquisition des données par requêtes HTTP (température et humidité).
-- Graphes de température et d'humidité.
+- Graphes de température (avec seuils min/max et prévision à +2 heures) et d'humidité (avec filtre par dates et export CSV) accessibles depuis le dashboard.
 - Dashboard avec :
-  - la température et l'humidité actuelles ;
-  - la prévision de la température à +2 heures ;
-  - une carte indiquant s'il y a un incident ou non.
+  - l'en-tête affichant l'utilisateur connecté et son rôle, le statut `En direct`, les boutons `Notifications actives`, `Mode nuit` / `Mode jour` et `Déconnexion` ;
+  - la température et l'humidité actuelles (avec âge de la mesure et accès au graphique) ;
+  - la prévision de la température à +2 heures (avec sélecteur `default` et alerte de dépassement prévu) ;
+  - le panneau d'incident en cours (numéro, âge, températures max/min, compteur, cases d'acquittement `ACK 1` à `ACK 3` et zone de commentaires) ;
+  - un accès rapide vers l'archivage des incidents.
 - Seuils de température modifiables par un administrateur.
 - Alertes par e-mail, Telegram et notification web push.
 - Accusé de réception d'une alerte par l'opérateur connecté, par e-mail, Telegram ou web push.
-- Historique des incidents avec :
-  - la température maximale et minimale de l'incident ;
-  - la durée de l'incident ;
+- Historique et archivage des incidents avec :
+  - la liste des incidents (compteurs d'incidents ouverts et clôturés, état et date de début) ;
+  - la fiche détaillée d'archivage par incident (durée, dates de début et de fin, températures minimale et maximale, suivi des acquittements, export en PDF et impression) ;
   - l'identité de la personne qui a vu l'alerte et l'a acquittée.
 - Gestion des utilisateurs et des rôles.
 
@@ -148,10 +153,15 @@ Connectez-vous avec votre compte. Les fonctions affichées dépendent de votre r
 
 ### 2. Dashboard
 Le dashboard affiche :
-- la température et l'humidité actuelles ;
-- la prévision de température à +2 heures ;
-- la carte d'état : **verte** s'il n'y a aucun incident, **rouge** s'il y en a un en cours ;
-- les graphes d'évolution de la température et de l'humidité.
+- dans la barre supérieure : le nom et le rôle de l'utilisateur connecté, les boutons **Notifications actives** et **Mode nuit** / **Mode jour**, l'indicateur **En direct** et le bouton **Déconnexion** ;
+- la carte **Prévision à +2 h** (avec le sélecteur `default`) et, en cas d'alerte, un encadré signalant un dépassement prévu (délai, durée estimée dans l'horizon de 2 h et température extrême prévue) ;
+- les cartes **TEMPÉRATURE** et **HUMIDITÉ** indiquant la mesure actuelle, son âge et un bouton **Voir le graphique** ouvrant la page du graphique correspondant ;
+- la carte **Archivage des incidents** (*Consulter l'historique*) donnant accès à l'historique des incidents ;
+- le panneau de suivi d'incident (carte rouge **Incident en cours** avec son numéro lorsqu'un incident est actif, ou verte s'il n'y a aucun incident), regroupant l'**Âge de l'incident**, **Temp max**, **Temp min**, **Compteur**, les trois cases **ACK 1**, **ACK 2**, **ACK 3** et la section **COMMENTAIRES**.
+
+![Capture du dashboard en mode nuit](docs/images/dashboad2.png)
+
+*Dashboard en mode nuit (bouton `Mode jour` dans l'en-tête) affichant le badge de rôle `Technical Fridge Manager`, la prévision à +2 h, les cartes Température et Humidité avec boutons « Voir le graphique », l'accès à l'archivage des incidents et le panneau de l'incident en cours `#17`.*
 
 ### 3. Modifier les seuils de température
 Ouvrez **Paramètres → Seuils** (réservé au Technical Fridge Manager), saisissez les valeurs minimale et maximale, puis enregistrez.
@@ -165,14 +175,60 @@ Quand une alerte est déclenchée, elle est envoyée par e-mail, Telegram et not
 L'accusé de réception enregistre l'opérateur et l'heure.
 
 ### 5. Historique des incidents
-Ouvrez **Incidents → Historique**. Pour chaque incident, vous voyez :
+Depuis le dashboard, cliquez sur **Archivage des incidents → Consulter l'historique** (page *Incidents Cold Chain*), puis cliquez sur le numéro d'un incident pour ouvrir sa fiche d'archivage complète (voir la section [Suivi et archivage des incidents](#suivi-et-archivage-des-incidents)). Pour chaque incident, vous voyez :
 - la date et l'heure de début et de fin ;
 - la **durée** ;
 - la température **maximale** et **minimale** atteintes ;
-- la liste des opérateurs qui ont **vu** l'alerte et **accusé réception**.
+- le suivi des acquittements (`0 / 3 acquittements`) et la liste des opérateurs qui ont **vu** l'alerte et **accusé réception**.
 
 ### 6. Administration (administrateur)
 Ouvrez **Administration → Utilisateurs** pour créer, modifier ou désactiver des comptes et leur attribuer un rôle.
+
+## Graphique de température et prévision
+
+Accessible depuis le bouton **Voir le graphique** de la carte **TEMPÉRATURE** du dashboard, cette vue présente l'évolution de la température et sa prévision à +2 heures :
+- un bandeau d'alerte en haut de page lorsqu'un dépassement est prévu (délai, durée estimée dans l'horizon de 2 h et température extrême prévue) ;
+- le compteur de mesures affichées ;
+- la courbe **Température (°C)** avec infobulle horodatée au survol ;
+- les lignes horizontales de référence **Seuil max** et **Seuil min** ;
+- la zone surlignée à partir du repère **Maintenant** avec la courbe en pointillés **Prévision (°C)**.
+
+![Graphique de température avec prévision](docs/images/graphtempavecprediction.png)
+
+*Courbe de température avec affichage des seuils (`Seuil max`, `Seuil min`), infobulle détaillée au survol et projection `Prévision (°C)` après le repère `Maintenant`.*
+
+## Graphique et historique d'humidité
+
+Accessible depuis le bouton **Voir le graphique** de la carte **HUMIDITÉ** du dashboard, la page **Historique Humidité** propose un bouton **← Retour au dashboard** ainsi que le bouton **Mode nuit** :
+- un filtre par plage de dates (**Date de début**, **Date de fin**, boutons **Filtrer** et **Réinitialiser**) ;
+- un bouton **Exporter CSV** pour télécharger les données ;
+- le compteur de mesures affichées ;
+- le graphique en courbe **Humidité (%)**.
+
+![Graphique d'historique d'humidité](docs/images/graphhumidite.png)
+
+*Page Historique Humidité avec filtrage par dates, export CSV, compteur de mesures et courbe d'évolution de l'humidité (`%`).*
+
+## Suivi et archivage des incidents
+
+### Liste des incidents (`Incidents Cold Chain`)
+Accessible depuis la carte **Archivage des incidents** du dashboard, cette page affiche les boutons **← Retour au dashboard** et **Mode nuit**, le rôle de l'opérateur connecté ainsi que :
+- deux cartes de synthèse : **Incidents ouverts** et **Incidents clôturés** ;
+- un tableau listant chaque incident avec son **Numéro d'incident** cliquable (`#17`, `#16`, etc.), son **État** (*En cours* ou *Clôturé*) et sa **Date de début**.
+
+![Liste des incidents Cold Chain](docs/images/archibage.png)
+
+*Page Incidents Cold Chain affichant les compteurs d'incidents ouverts/clôturés et le tableau des incidents avec accès à la fiche d'archivage de chaque incident.*
+
+### Fiche détaillée d'archivage d'un incident
+En cliquant sur un numéro d'incident, vous accédez à sa fiche d'archivage détaillée (**COLD CHAIN MONITORING — ARCHIVAGE**), dotée des boutons **← Retour aux incidents**, **Exporter en PDF**, **Imprimer** et **Mode nuit** :
+- les badges d'état (**En cours**) et de suivi (**0 / 3 acquittements**) ;
+- la section **INFORMATIONS GÉNÉRALES** : numéro de l'incident, durée, date de début et date de fin ;
+- la section **TEMPÉRATURES ENREGISTRÉES** : **TEMPÉRATURE MIN** et **TEMPÉRATURE MAX**.
+
+![Fiche détaillée d'archivage d'un incident](docs/images/archivage2.png)
+
+*Fiche détaillée de l'incident `#17` présentant les informations générales, les températures minimale et maximale enregistrées, le suivi des acquittements et les actions d'export PDF et d'impression.*
 
 ## API d'acquisition des données
 

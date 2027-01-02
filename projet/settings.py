@@ -237,6 +237,10 @@ MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
 MQTT_TOPIC = os.environ.get("MQTT_TOPIC", "sensors/+/dht11").strip() or "sensors/+/dht11"
 MQTT_USE_TLS = _env_bool("MQTT_USE_TLS", False)
 
+# Prévision à la réception d'une mesure HTTP et alerte préventive associée
+FORECAST_ON_MEASURE = _env_bool("FORECAST_ON_MEASURE", True)
+PREVENTIVE_ALERT_ENABLED = _env_bool("PREVENTIVE_ALERT_ENABLED", False)
+
 # Journalisation applicative (notamment pour la commande mqtt_listener)
 LOGGING = {
     'version': 1,
