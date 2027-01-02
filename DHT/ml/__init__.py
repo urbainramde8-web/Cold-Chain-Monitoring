@@ -1,0 +1,1 @@
+"""Module ML pour la prévision de température à court terme (chaîne du froid)."""

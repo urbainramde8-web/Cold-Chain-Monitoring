@@ -1,0 +1,91 @@
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    # PostgreSQL lit POSTGRES_* alors que Django lit DATABASE_* dans .env :
+    # on mappe les variables sans jamais écrire de secret en dur.
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:?DATABASE_NAME doit être défini dans .env}
+      POSTGRES_USER: ${DATABASE_USERNAME:?DATABASE_USERNAME doit être défini dans .env}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD doit être défini dans .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # Port 5432 volontairement non exposé sur l'hôte (accessible uniquement sur le réseau Docker).
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      # Exposé pour les capteurs ESP8266 sur le réseau local (authentification obligatoire).
+      - "1883:1883"
+    volumes:
+      # Monté en lecture seule ; créer mosquitto/config/passwd avant le démarrage (voir README).
+      - ./mosquitto/config:/mosquitto/config:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+
+  web:
+    build: .
+    image: cold-chain-monitoring:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_ENGINE: postgresql
+    command:
+      - sh
+      - -c
+      - python manage.py migrate --noinput && gunicorn projet.wsgi:application --bind 0.0.0.0:8000
+    ports:
+      - "8000:8000"
+    volumes:
+      # Conserve les fichiers générés par `collectstatic` entre les redémarrages.
+      - staticfiles_data:/app/staticfiles
+    depends_on:
+      db:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+
+  mqtt_listener:
+    build: .
+    image: cold-chain-monitoring:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_ENGINE: postgresql
+    command: ["python", "manage.py", "mqtt_listener"]
+    depends_on:
+      db:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+
+  forecast:
+    build: .
+    image: cold-chain-monitoring:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_ENGINE: postgresql
+    command: ["python", "manage.py", "run_forecast"]
+    volumes:
+      - models_data:/app/models
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  models_data:
+  postgres_data:
+  mosquitto_data:
+  mosquitto_log:
+  staticfiles_data:

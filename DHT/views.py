@@ -1,8 +1,10 @@
 
 # views.py
 import csv
+import hmac
 import json
 import os
+from pathlib import Path
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import signing
@@ -10,7 +12,8 @@ from django.shortcuts import render
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.utils import timezone
 from .models import Dht11
-from .models import Incident, Operateur
+from .forecast_api import known_devices
+from .models import Incident, Operateur, PushSubscription
 from .services import (
     ROLE_TO_ACK,
     enregistrer_acquittement,
@@ -80,14 +83,22 @@ def _build_incident_archive_context(incident, profil=None):
     for n, (op_code, role_key) in ACK_LABELS.items():
         acquitte = bool(getattr(incident, f"ack{n}"))
         message = (getattr(incident, f"message{n}") or "").strip()
+        ack_at = getattr(incident, f"ack{n}_at", None)
+        ack_by = getattr(incident, f"ack{n}_by", None)
         op = ops.get(role_key)
+        nom = (
+            (ack_by.get_full_name() or ack_by.username)
+            if ack_by is not None
+            else (_operator_display_name(op) or "Non renseigné")
+        )
         entry = {
             "numero": n,
             "code": op_code,
             "role_key": role_key,
             "role_display": role_labels.get(role_key, role_key),
-            "nom": _operator_display_name(op) or "Non renseigné",
+            "nom": nom,
             "message": message,
+            "ack_at_str": timezone.localtime(ack_at, tz).strftime("%d/%m/%Y %H:%M:%S") if ack_at else None,
         }
         if acquitte:
             operateurs_acquittes.append(entry)
@@ -136,11 +147,6 @@ def _serialize_incident(incident, profil=None):
                 "message": msg,
             })
 
-    mesures_qs = Dht11.objects.filter(dt__gte=incident.debut)
-    if incident.fin is not None:
-        mesures_qs = mesures_qs.filter(dt__lte=incident.fin)
-    compteur = mesures_qs.count()
-
     deja_acquitte = False
     if profil is not None:
         n = ROLE_TO_ACK.get(profil.role)
@@ -153,7 +159,7 @@ def _serialize_incident(incident, profil=None):
         "debut": incident.debut.isoformat(),
         "temperature_min": incident.temperature_min,
         "temperature_max": incident.temperature_max,
-        "compteur": compteur,
+        "compteur": incident.compteur,
         "ack1": incident.ack1,
         "ack2": incident.ack2,
         "ack3": incident.ack3,
@@ -184,10 +190,12 @@ def dashboard(request):
     incident_data = _serialize_incident(incident_actif, profil)
     return render(request, "dashboard.html", {
         "profil": profil,
+        "devices": known_devices(),
         "last": last,
         "incident": incident_actif,
         "incident_data": incident_data,
         "history": _recent_history(),
+        "vapid_public_key": getattr(settings, "VAPID_PUBLIC_KEY", ""),
     })
 
 @login_required
@@ -209,7 +217,7 @@ def latest_json(request):
 
 @login_required
 def graph_temp(request):
-    return render(request, "graph_temp.html")
+    return render(request, "graph_temp.html", {"devices": known_devices()})
 
 
 @login_required
@@ -324,6 +332,7 @@ def acquitter(request, pk):
         i,
         profil.role,
         message=request.POST.get("message", ""),
+        user=request.user,
     )
     if not ok:
         return HttpResponseForbidden(detail)
@@ -369,7 +378,7 @@ def ack_by_token(request, token):
         commentaire = (request.POST.get("message") or "").strip()
         if not commentaire:
             commentaire = f"Acquitté via lien d'alerte ({user_label})."
-        ok, detail = enregistrer_acquittement(incident, role, message=commentaire)
+        ok, detail = enregistrer_acquittement(incident, role, message=commentaire, user=user)
         if ok:
             context["deja_acquitte"] = True
             context["confirmation"] = "Votre accusé de réception a bien été enregistré."
@@ -391,7 +400,7 @@ def telegram_webhook(request):
     ).strip()
     if webhook_secret:
         header_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if header_secret != webhook_secret:
+        if not hmac.compare_digest(header_secret, webhook_secret):
             return JsonResponse({"ok": False, "detail": "Secret webhook invalide"}, status=403)
 
     try:
@@ -446,6 +455,79 @@ def telegram_webhook(request):
         incident,
         role,
         message=f"Acquitté via Telegram ({display_name}).",
+        user=operateur.user,
     )
     repondre_callback_telegram(callback_id, "✅ Incident acquitté." if ok else detail)
     return JsonResponse({"ok": ok, "detail": detail})
+
+
+@never_cache
+def service_worker(request):
+    """Sert le service worker Web Push à la racine (`/sw.js`) pour une portée `/`."""
+    sw_path = Path(settings.BASE_DIR) / "static" / "js" / "sw.js"
+    if not sw_path.is_file():
+        return HttpResponse("// Service worker introuvable", content_type="application/javascript", status=404)
+    response = HttpResponse(
+        sw_path.read_text(encoding="utf-8"),
+        content_type="application/javascript; charset=utf-8",
+    )
+    response["Service-Worker-Allowed"] = "/"
+    return response
+
+
+@login_required
+@require_POST
+def push_subscribe(request):
+    """Enregistre ou met à jour l'abonnement Web Push de l'utilisateur connecté."""
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({"ok": False, "detail": "JSON invalide"}, status=400)
+
+    if not isinstance(payload, dict):
+        return JsonResponse({"ok": False, "detail": "Objet JSON attendu"}, status=400)
+
+    endpoint = (payload.get("endpoint") or "").strip()
+    keys = payload.get("keys") if isinstance(payload.get("keys"), dict) else {}
+    p256dh = (keys.get("p256dh") or payload.get("p256dh") or "").strip()
+    auth = (keys.get("auth") or payload.get("auth") or "").strip()
+
+    if not endpoint or not endpoint.startswith(("https://", "http://")):
+        return JsonResponse({"ok": False, "detail": "Endpoint invalide"}, status=400)
+    if len(endpoint) > 1000:
+        return JsonResponse({"ok": False, "detail": "Endpoint trop long"}, status=400)
+    if not p256dh or not auth:
+        return JsonResponse({"ok": False, "detail": "Clés p256dh et auth requises"}, status=400)
+
+    _, created = PushSubscription.objects.update_or_create(
+        endpoint=endpoint,
+        defaults={
+            "user": request.user,
+            "p256dh": p256dh,
+            "auth": auth,
+        },
+    )
+    return JsonResponse({"ok": True, "created": created}, status=201 if created else 200)
+
+
+@login_required
+@require_POST
+def push_unsubscribe(request):
+    """Supprime l'abonnement Web Push correspondant pour l'utilisateur connecté."""
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({"ok": False, "detail": "JSON invalide"}, status=400)
+
+    if not isinstance(payload, dict):
+        return JsonResponse({"ok": False, "detail": "Objet JSON attendu"}, status=400)
+
+    endpoint = (payload.get("endpoint") or "").strip()
+    if not endpoint:
+        return JsonResponse({"ok": False, "detail": "Endpoint requis"}, status=400)
+
+    deleted_count, _ = PushSubscription.objects.filter(
+        user=request.user,
+        endpoint=endpoint,
+    ).delete()
+    return JsonResponse({"ok": True, "deleted": deleted_count > 0})

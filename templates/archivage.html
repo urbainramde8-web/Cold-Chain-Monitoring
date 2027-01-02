@@ -625,7 +625,7 @@
                                     <span class="op-name">{{ op.nom }}</span>
                                     <span class="op-role">· {{ op.role_display }}</span>
                                 </div>
-                                <span class="ack-badge">Acquitté</span>
+                                <span class="ack-badge">Acquitté{% if op.ack_at_str %} · {{ op.ack_at_str }}{% endif %}</span>
                             </div>
                             {% if op.message %}
                                 <p class="operator-message">{{ op.message }}</p>

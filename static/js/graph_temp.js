@@ -1,4 +1,76 @@
 let tempChartInstance = null;
+let forecast = null;
+
+const formatTime = ms => new Date(ms).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+const selectedDevice = () => document.getElementById("forecast-device")?.value;
+// La prévision n'a pas de sens sur une période passée
+const showForecast = () => {
+    const end = document.getElementById("end-date").value;
+    return !end || new Date(end + "T23:59:59") >= new Date();
+};
+
+// Seuils, ligne « Maintenant » et zones de dépassement prévu
+const forecastOverlay = {
+    id: "forecastOverlay",
+    afterDatasetsDraw(chart) {
+        if (!forecast || !showForecast()) return;
+        const { ctx, chartArea: a, scales: { x, y } } = chart;
+        const [low, high] = forecast.limits;
+        const line = (x1, y1, x2, y2, color, text) => {
+            ctx.strokeStyle = color;
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            ctx.fillText(text, Math.min(x1 + 4, a.right - 60), y1 + (x1 === x2 ? 12 : -4));
+        };
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(a.left, a.top, a.width, a.height);
+        ctx.clip();
+        const points = forecast.points || [];
+        points.forEach((p, i) => {
+            if (p.y >= low && p.y <= high) return;
+            const previous = i ? points[i - 1].x : forecast.measured_at;
+            ctx.fillStyle = "rgba(245, 158, 11, 0.22)";
+            ctx.fillRect(x.getPixelForValue(previous), a.top,
+                x.getPixelForValue(p.x) - x.getPixelForValue(previous), a.height);
+        });
+        line(a.left, y.getPixelForValue(low), a.right, y.getPixelForValue(low), "#3b82f6", "Seuil min");
+        line(a.left, y.getPixelForValue(high), a.right, y.getPixelForValue(high), "#ef4444", "Seuil max");
+        const now = x.getPixelForValue(Date.now());
+        line(now, a.top, now, a.bottom, "#9ca3af", "Maintenant");
+        ctx.restore();
+    }
+};
+
+function updateForecastLayer(chart) {
+    if (!chart) return;
+    const visible = forecast && showForecast();
+    const measured = chart.data.datasets[0].data;
+    let curve = [];
+    if (visible) {
+        const last = measured.length ? measured[measured.length - 1].x : 0;
+        forecast.measures.filter(m => m.x > last).forEach(m => measured.push(m));
+        if (forecast.available) {
+            const anchor = measured.find(m => Math.abs(m.x - forecast.measured_at) < 1000);
+            curve = (anchor ? [anchor] : []).concat(forecast.points);
+        }
+    }
+    chart.data.datasets[1].data = curve;
+    const [low, high] = visible ? forecast.limits : [undefined, undefined];
+    chart.options.scales.y.suggestedMin = low;
+    chart.options.scales.y.suggestedMax = high;
+    chart.options.scales.x.max = curve.length ? Math.max(curve[curve.length - 1].x, Date.now()) : undefined;
+    chart.update("none");
+}
+
+document.addEventListener("forecast", e => {
+    forecast = e.detail;
+    updateForecastLayer(tempChartInstance);
+});
+document.getElementById("forecast-device")?.addEventListener("change", () => loadTempHistory());
 
 function getChartThemeColors() {
     const styles = getComputedStyle(document.documentElement);
@@ -74,14 +146,21 @@ async function loadTempHistory() {
     const url = params.toString() ? "/api?" + params.toString() : "/api";
     try {
         const res = await fetch(url);
-        const json = await res.json();
+        const contentType = res.headers.get("content-type") || "";
+        const json = contentType.includes("application/json") ? await res.json() : {};
 
         if (!res.ok) {
-            setStatus(json.detail || "Erreur lors du chargement des données.", true);
+            setStatus(json.detail || "Erreur lors du chargement des données (HTTP " + res.status + ").", true);
+            return;
+        }
+        if (!contentType.includes("application/json")) {
+            setStatus("Session expirée ou réponse invalide du serveur. Veuillez vous reconnecter.", true);
             return;
         }
 
-        const rows = (json.data || []).filter(row => row.temp !== null && row.temp !== undefined);
+        const device = selectedDevice();
+        const rows = (json.data || []).filter(row => row.temp !== null && row.temp !== undefined
+            && (!device || (row.device_id || "default") === device));
 
         if (tempChartInstance) {
             tempChartInstance.destroy();
@@ -102,17 +181,12 @@ async function loadTempHistory() {
         if (canvas) canvas.hidden = false;
         if (emptyState) emptyState.hidden = true;
 
-        const labels = rows.map(row => {
-            const d = new Date(row.dt);
-            return d.toLocaleDateString() + " " + d.toLocaleTimeString();
-        });
-        const temps = rows.map(row => row.temp);
+        const temps = rows.map(row => ({ x: Date.parse(row.dt), y: row.temp }));
 
         const c = getChartThemeColors();
         tempChartInstance = new Chart(canvas, {
             type: "line",
             data: {
-                labels: labels,
                 datasets: [{
                     label: "Température (°C)",
                     data: temps,
@@ -131,23 +205,36 @@ async function loadTempHistory() {
                         }
                         return createAreaGradient(ctx, chartArea, theme.areaTop, theme.areaBottom);
                     }
+                }, {
+                    label: "Prévision (°C)",
+                    data: [],
+                    borderColor: "#a855f7",
+                    borderDash: [6, 4],
+                    borderWidth: 2,
+                    pointRadius: 2
                 }]
             },
+            plugins: [forecastOverlay],
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
                 interaction: {
-                    mode: "index",
+                    mode: "nearest",
+                    axis: "x",
                     intersect: false
                 },
                 plugins: {
+                    tooltip: {
+                        callbacks: { title: items => items.length ? formatTime(items[0].parsed.x) : "" }
+                    },
                     legend: {
                         labels: { color: c.legend }
                     }
                 },
                 scales: {
                     x: {
-                        ticks: { color: c.tick },
+                        type: "linear",
+                        ticks: { color: c.tick, maxTicksLimit: 8, callback: value => formatTime(value) },
                         grid: { color: c.grid }
                     },
                     y: {
@@ -158,6 +245,7 @@ async function loadTempHistory() {
             }
         });
 
+        updateForecastLayer(tempChartInstance);
         setStatus(rows.length + " mesure(s) affichée(s).");
     } catch (e) {
         console.log("Erreur API :", e);

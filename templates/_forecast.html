@@ -1,0 +1,11 @@
+<div id="forecast-box" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:16px">
+    <div style="display:flex;justify-content:space-between;gap:10px">
+        <strong>Prévision à +2 h</strong>
+        <select id="forecast-device" aria-label="Appareil">
+            {% for device in devices %}<option value="{{ device }}">{{ device }}</option>{% endfor %}
+        </select>
+    </div>
+    <div id="forecast-temp" style="font-size:28px;font-weight:700">-- °C</div>
+    <div id="forecast-state">Prévision indisponible</div>
+    <div id="forecast-banner" role="alert" hidden style="margin-top:10px;padding:10px;border-radius:8px;border:1px solid #f59e0b;background:rgba(245,158,11,.15)"></div>
+</div>

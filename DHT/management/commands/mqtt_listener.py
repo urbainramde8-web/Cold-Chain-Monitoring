@@ -267,7 +267,9 @@ class Command(BaseCommand):
         )
 
         try:
-            client.connect(host, port, keepalive=60)
+            # connect_async laisse loop_forever(retry_first_connection=True) gérer les retries
+            # si Mosquitto démarre légèrement après ce conteneur.
+            client.connect_async(host, port, keepalive=60)
             client.loop_forever(retry_first_connection=True)
         except KeyboardInterrupt:
             logger.info("Interruption clavier : arrêt du listener MQTT.")

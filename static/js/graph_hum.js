@@ -74,10 +74,15 @@ async function loadHumHistory() {
     const url = params.toString() ? "/api?" + params.toString() : "/api";
     try {
         const res = await fetch(url);
-        const json = await res.json();
+        const contentType = res.headers.get("content-type") || "";
+        const json = contentType.includes("application/json") ? await res.json() : {};
 
         if (!res.ok) {
-            setStatus(json.detail || "Erreur lors du chargement des données.", true);
+            setStatus(json.detail || "Erreur lors du chargement des données (HTTP " + res.status + ").", true);
+            return;
+        }
+        if (!contentType.includes("application/json")) {
+            setStatus("Session expirée ou réponse invalide du serveur. Veuillez vous reconnecter.", true);
             return;
         }
 

@@ -1,0 +1,49 @@
+# Variables d'environnement et secrets (ne jamais commiter)
+.env
+.env.*
+!.env.example
+
+# Base de données locale SQLite
+db.sqlite3
+*.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Environnements virtuels Python
+venv/
+.venv/
+
+# Fichiers compilés et cache Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# IDE / Git / OS
+.idea/
+.vscode/
+.git
+.DS_Store
+Thumbs.db
+
+# Fichiers statiques collectés (générés par collectstatic)
+staticfiles/
+
+# Mosquitto : fichier de mots de passe et données d'exécution
+mosquitto/config/passwd
+mosquitto/data/
+mosquitto/log/
+
+# Clés et certificats privés
+*.pem
+*.key
+
+# Journaux
+*.log
+
+# Données et modèles ML
+training_data.csv
+*.csv
+models/
+*.joblib
+data.json

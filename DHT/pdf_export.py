@@ -382,7 +382,8 @@ def generate_incident_pdf(context):
                 canvas.fill_rect(MARGIN_X, y - box_h, 4.0, box_h, c_success)
 
                 title_suffix = "" if first_chunk else " (suite)"
-                title = f"{op['code']} — {op['nom']} ({op['role_display']}){title_suffix}"
+                ack_time_suffix = f" — {op['ack_at_str']}" if op.get("ack_at_str") and first_chunk else ""
+                title = f"{op['code']} — {op['nom']} ({op['role_display']}){ack_time_suffix}{title_suffix}"
                 canvas.text(MARGIN_X + 14, y - 19, title, size=10.5, bold=True, color=c_ink)
                 canvas.fill_rect(PAGE_WIDTH - MARGIN_X - 72, y - 25, 62, 16, c_success_bg)
                 canvas.text(PAGE_WIDTH - MARGIN_X - 41, y - 20, "Acquitté", size=7.8, bold=True, color=c_success, align="center")

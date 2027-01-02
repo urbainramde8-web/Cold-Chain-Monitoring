@@ -7,9 +7,7 @@ from rest_framework.response import Response
 from django.db import transaction
 from .services import traiter_mesure, filter_mesures_by_dates
 
-from django.core.mail import send_mail
-from django.conf import settings
-import rest_framework
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def Dlist(request):

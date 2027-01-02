@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
-from django.urls import reverse
 
 from DHT.management.commands.mqtt_listener import (
     build_mqtt_client,

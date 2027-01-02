@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Device, Dht11, Incident, Operateur, Seuils
+from .models import Device, Dht11, Incident, Operateur, PushSubscription, Seuils
 
 admin.site.register([Dht11, Incident, Operateur])
 
@@ -20,3 +20,11 @@ class SeuilsAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(PushSubscription)
+class PushSubscriptionAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "endpoint", "created_at")
+    search_fields = ("user__username", "endpoint")
+    readonly_fields = ("created_at",)
+    exclude = ("p256dh", "auth")

@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/4.2/ref/settings/
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -48,19 +50,33 @@ def _env_int(name: str, default: int) -> int:
     return int(raw.strip())
 
 
+def _env_list(name: str) -> list[str]:
+    """Parse une variable d'environnement séparée par des virgules en liste."""
+    raw = os.environ.get(name, "")
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
 _load_dotenv(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-0*=fn_*9$vvbb=9u)uyzo%*0u38%c)e#gy#x5_l9zj2bo6g*a5'
+# Clé secrète lue exclusivement depuis l'environnement (aucune valeur par défaut dangereuse).
+SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    raise ImproperlyConfigured(
+        "La variable d'environnement SECRET_KEY est obligatoire et ne peut pas être vide."
+    )
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Désactivé par défaut pour éviter l'exposition de traces en production.
+DEBUG = _env_bool("DEBUG", default=False)
 
-ALLOWED_HOSTS = ['*']
+# Hôtes autorisés lus depuis ALLOWED_HOSTS (séparés par des virgules), sans wildcard par défaut.
+ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS")
+
+# Origines de confiance pour CSRF (ex. http://localhost:8000,https://domaine.example.com).
+CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS")
 
 
 # Application definition
@@ -71,13 +87,17 @@ INSTALLED_APPS = [
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
+    # Désactive le serveur statique intégré de runserver pour aligner dev et prod (WhiteNoise).
+    'whitenoise.runserver_nostatic',
     'django.contrib.staticfiles',
-    'DHT',
     'rest_framework',
+    'DHT.apps.DhtConfig',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # WhiteNoise placé juste après SecurityMiddleware pour servir les fichiers statiques via Gunicorn.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -110,14 +130,26 @@ WSGI_APPLICATION = 'projet.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+# Base de données PostgreSQL configurée par variables d'environnement (.env / compose.yml).
+# SQLite en développement ; DB_ENGINE=postgresql au déploiement.
+if os.environ.get("DB_ENGINE", "sqlite") == "postgresql":
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.environ.get("DATABASE_NAME", ""),
+            "USER": os.environ.get("DATABASE_USERNAME", ""),
+            "PASSWORD": os.environ.get("DATABASE_PASSWORD", ""),
+            "HOST": os.environ.get("DATABASE_HOST", "db"),
+            "PORT": os.environ.get("DATABASE_PORT", "5432"),
+        }
     }
-}
-
-
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+        }
+    }
 # Password validation
 # https://docs.djangoproject.com/en/4.2/ref/settings/#auth-password-validators
 
@@ -152,8 +184,20 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/4.2/howto/static-files/
 
-STATIC_URL = 'static/'
-STATICFILES_DIRS = [ BASE_DIR / "static" ]
+STATIC_URL = '/static/'
+STATICFILES_DIRS = [BASE_DIR / "static"]
+STATIC_ROOT = BASE_DIR / "staticfiles"
+
+# Django 5.1+/6.x utilise STORAGES (STATICFILES_STORAGE a été supprimé).
+# CompressedStaticFilesStorage évite une erreur 500 si un asset n'est pas encore manifesté.
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
+    },
+}
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
@@ -163,15 +207,30 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "dashboard"
 LOGOUT_REDIRECT_URL = "login"
+EMAIL_BACKEND = os.environ.get(
+    "EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend"
+).strip()
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+EMAIL_PORT = _env_int("EMAIL_PORT", 587)
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", True)
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "").strip()
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER).strip()
 TELEGRAM_TOKEN = (
     os.environ.get("TELEGRAM_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or ""
 ).strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+SITE_URL = os.environ.get("SITE_URL", "").strip()
+
+# Clés Web Push (VAPID) lues depuis l'environnement.
+VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+VAPID_ADMIN_EMAIL = os.environ.get("VAPID_ADMIN_EMAIL", "").strip()
 
 # Configuration MQTT (lue depuis les variables d'environnement / fichier .env)
-MQTT_HOST = os.environ.get("MQTT_HOST", "192.168.11.239").strip()
+# Pas d'IP codée en dur : définir MQTT_HOST=mosquitto (Docker) ou l'adresse du broker.
+MQTT_HOST = os.environ.get("MQTT_HOST", "").strip()
 MQTT_PORT = _env_int("MQTT_PORT", 1883)
 MQTT_USER = os.environ.get("MQTT_USER", "").strip()
 MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")

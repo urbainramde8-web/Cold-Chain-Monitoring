@@ -9,9 +9,10 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Dht11, Incident, Operateur, Seuils
+from .models import Dht11, Incident, Operateur, PushSubscription, Seuils
 from .services import (
     envoyer_email,
+    envoyer_push,
     envoyer_telegram,
     generer_token_acquittement,
     get_ceo_telegram_token,
@@ -241,10 +242,11 @@ class EscaladeAlertesTests(TestCase):
         self.assertEqual(get_destinataire_selon_compteur(7), Operateur.Role.CEO)
         self.assertEqual(get_destinataire_selon_compteur(15), Operateur.Role.CEO)
 
+    @patch("DHT.services.envoyer_push")
     @patch("DHT.services.envoyer_telegram")
     @patch("DHT.services.envoyer_email")
     def test_compteur_1_alerte_technical_fridge_manager_avec_token_ceo(
-        self, mock_email, mock_telegram
+        self, mock_email, mock_telegram, mock_push
     ):
         traiter_mesure(self._creer_mesure(12.5))
 
@@ -260,10 +262,18 @@ class EscaladeAlertesTests(TestCase):
         self.assertEqual(mock_telegram.call_args.args[0], self.user_tech)
         self.assertEqual(mock_telegram.call_args.kwargs["token"], "FAKE-CEO-BOT-TOKEN")
 
+        mock_push.assert_called_once()
+        self.assertEqual(mock_push.call_args.args[0], self.user_tech)
+        self.assertIn(
+            reverse("archivage", args=[incident.pk]),
+            mock_push.call_args.kwargs["url"],
+        )
+
+    @patch("DHT.services.envoyer_push")
     @patch("DHT.services.envoyer_telegram")
     @patch("DHT.services.envoyer_email")
     def test_escalade_compteur_4_manager_et_compteur_7_ceo_sans_doublons(
-        self, mock_email, mock_telegram
+        self, mock_email, mock_telegram, mock_push
     ):
         # Mesures 1, 2, 3 : palier TECH (une seule alerte au compteur 1)
         for _ in range(3):
@@ -273,6 +283,7 @@ class EscaladeAlertesTests(TestCase):
         self.assertEqual(incident.compteur, 3)
         self.assertEqual(mock_email.call_count, 1)
         self.assertEqual(mock_telegram.call_count, 1)
+        self.assertEqual(mock_push.call_count, 1)
 
         # Mesure 4 : passage au palier MANAGER (alerte déclenchée)
         traiter_mesure(self._creer_mesure(12.0))
@@ -282,6 +293,7 @@ class EscaladeAlertesTests(TestCase):
         self.assertEqual(mock_email.call_count, 2)
         self.assertEqual(mock_email.call_args.args[0], self.user_mgr)
         self.assertEqual(mock_telegram.call_args.args[0], self.user_mgr)
+        self.assertEqual(mock_push.call_args.args[0], self.user_mgr)
         self.assertEqual(mock_telegram.call_args.kwargs["token"], "FAKE-CEO-BOT-TOKEN")
 
         # Mesures 5 et 6 : toujours palier MANAGER (pas de doublon)
@@ -291,6 +303,7 @@ class EscaladeAlertesTests(TestCase):
         self.assertEqual(incident.compteur, 6)
         self.assertEqual(mock_email.call_count, 2)
         self.assertEqual(mock_telegram.call_count, 2)
+        self.assertEqual(mock_push.call_count, 2)
 
         # Mesure 7 : passage au palier CEO (alerte déclenchée)
         traiter_mesure(self._creer_mesure(14.0))
@@ -300,6 +313,7 @@ class EscaladeAlertesTests(TestCase):
         self.assertEqual(mock_email.call_count, 3)
         self.assertEqual(mock_email.call_args.args[0], self.user_ceo)
         self.assertEqual(mock_telegram.call_args.args[0], self.user_ceo)
+        self.assertEqual(mock_push.call_args.args[0], self.user_ceo)
         self.assertEqual(mock_telegram.call_args.kwargs["token"], "FAKE-CEO-BOT-TOKEN")
 
         # Mesure 8 : toujours palier CEO (pas de doublon)
@@ -308,6 +322,7 @@ class EscaladeAlertesTests(TestCase):
         self.assertEqual(incident.compteur, 8)
         self.assertEqual(mock_email.call_count, 3)
         self.assertEqual(mock_telegram.call_count, 3)
+        self.assertEqual(mock_push.call_count, 3)
 
     def test_plusieurs_utilisateurs_meme_role_interdit(self):
         user_tech2 = User.objects.create_user(
@@ -485,3 +500,192 @@ class EscaladeAlertesTests(TestCase):
         kwargs = mock_send_mail.call_args.kwargs
         self.assertEqual(kwargs["recipient_list"], ["tech1@example.com"])
         self.assertIn("https://example.test/incidents/ack/abc/", kwargs["html_message"])
+
+
+@override_settings(
+    VAPID_PUBLIC_KEY="FAKE-PUBLIC-KEY",
+    VAPID_PRIVATE_KEY="FAKE-PRIVATE-KEY",
+    VAPID_ADMIN_EMAIL="admin@example.com",
+)
+class WebPushNotificationsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="push_tech",
+            password="pw",
+            first_name="Salma",
+            last_name="Benali",
+        )
+        self.op = Operateur.objects.create(
+            user=self.user,
+            role=Operateur.Role.TECH,
+            telephone="0600000099",
+        )
+        self.sub_payload = {
+            "endpoint": "https://push.example.test/sub/123",
+            "keys": {
+                "p256dh": "FAKE-P256DH",
+                "auth": "FAKE-AUTH",
+            },
+        }
+
+    @patch("DHT.services.webpush")
+    def test_abonnement_valide_recoit_un_envoi(self, mock_webpush):
+        sub = PushSubscription.objects.create(
+            user=self.user,
+            endpoint=self.sub_payload["endpoint"],
+            p256dh="FAKE-P256DH",
+            auth="FAKE-AUTH",
+        )
+
+        sent = envoyer_push(
+            self.user,
+            title="Alerte #1",
+            body="Température trop haute",
+            url="https://app.example.test/incidents/1/archivage/",
+            ack_url="https://app.example.test/incidents/ack/token/",
+        )
+
+        self.assertEqual(sent, 1)
+        mock_webpush.assert_called_once()
+        kwargs = mock_webpush.call_args.kwargs
+        self.assertEqual(kwargs["subscription_info"]["endpoint"], sub.endpoint)
+        self.assertEqual(kwargs["subscription_info"]["keys"]["p256dh"], "FAKE-P256DH")
+        self.assertEqual(kwargs["subscription_info"]["keys"]["auth"], "FAKE-AUTH")
+        self.assertEqual(kwargs["vapid_private_key"], "FAKE-PRIVATE-KEY")
+        self.assertEqual(kwargs["vapid_claims"], {"sub": "mailto:admin@example.com"})
+        data = json.loads(kwargs["data"])
+        self.assertEqual(data["title"], "Alerte #1")
+        self.assertEqual(data["body"], "Température trop haute")
+        self.assertEqual(data["url"], "https://app.example.test/incidents/1/archivage/")
+        self.assertEqual(data["ack_url"], "https://app.example.test/incidents/ack/token/")
+
+    @patch("DHT.services.webpush")
+    def test_410_supprime_abonnement(self, mock_webpush):
+        sub = PushSubscription.objects.create(
+            user=self.user,
+            endpoint=self.sub_payload["endpoint"],
+            p256dh="FAKE-P256DH",
+            auth="FAKE-AUTH",
+        )
+        fake_resp = MagicMock()
+        fake_resp.status_code = 410
+        exc = RuntimeError("Subscription expired")
+        exc.response = fake_resp
+        mock_webpush.side_effect = exc
+
+        with self.assertLogs("DHT.services", level="INFO") as logs:
+            sent = envoyer_push(self.user, "Alerte", "Corps", "/incidents/1/archivage/")
+
+        self.assertEqual(sent, 0)
+        self.assertFalse(PushSubscription.objects.filter(pk=sub.pk).exists())
+        self.assertIn("410", "\n".join(logs.output))
+
+    @patch("DHT.services.webpush")
+    def test_404_supprime_abonnement(self, mock_webpush):
+        sub = PushSubscription.objects.create(
+            user=self.user,
+            endpoint="https://push.example.test/sub/404",
+            p256dh="FAKE-P256DH",
+            auth="FAKE-AUTH",
+        )
+        fake_resp = MagicMock()
+        fake_resp.status_code = 404
+        exc = RuntimeError("Not found")
+        exc.response = fake_resp
+        mock_webpush.side_effect = exc
+
+        sent = envoyer_push(self.user, "Alerte", "Corps", "/incidents/1/archivage/")
+
+        self.assertEqual(sent, 0)
+        self.assertFalse(PushSubscription.objects.filter(pk=sub.pk).exists())
+
+    @patch("DHT.services.webpush")
+    def test_erreur_reseau_est_loggee_sans_exception(self, mock_webpush):
+        sub = PushSubscription.objects.create(
+            user=self.user,
+            endpoint=self.sub_payload["endpoint"],
+            p256dh="FAKE-P256DH",
+            auth="FAKE-AUTH",
+        )
+        mock_webpush.side_effect = ConnectionError("Réseau indisponible")
+
+        with self.assertLogs("DHT.services", level="ERROR") as logs:
+            sent = envoyer_push(self.user, "Alerte", "Corps", "/incidents/1/archivage/")
+
+        self.assertEqual(sent, 0)
+        # L'abonnement est conservé lors d'une erreur réseau transitoire
+        self.assertTrue(PushSubscription.objects.filter(pk=sub.pk).exists())
+        joined = "\n".join(logs.output)
+        self.assertIn("Échec d'envoi Web Push", joined)
+        self.assertNotIn("FAKE-PRIVATE-KEY", joined)
+        self.assertNotIn("FAKE-AUTH", joined)
+
+    def test_subscribe_exige_connexion(self):
+        resp = self.client.post(
+            reverse("push_subscribe"),
+            data=json.dumps(self.sub_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn(reverse("login"), resp.url)
+        self.assertEqual(PushSubscription.objects.count(), 0)
+
+    def test_subscribe_et_unsubscribe_utilisateur_connecte(self):
+        self.client.force_login(self.user)
+
+        resp_create = self.client.post(
+            reverse("push_subscribe"),
+            data=json.dumps(self.sub_payload),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_create.status_code, 201)
+        self.assertEqual(PushSubscription.objects.count(), 1)
+
+        # Mise à jour idempotente du même endpoint
+        updated = {
+            "endpoint": self.sub_payload["endpoint"],
+            "keys": {"p256dh": "NEW-P256DH", "auth": "NEW-AUTH"},
+        }
+        resp_update = self.client.post(
+            reverse("push_subscribe"),
+            data=json.dumps(updated),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_update.status_code, 200)
+        self.assertEqual(PushSubscription.objects.count(), 1)
+        sub = PushSubscription.objects.get()
+        self.assertEqual(sub.p256dh, "NEW-P256DH")
+
+        # Désabonnement
+        resp_unsub = self.client.post(
+            reverse("push_unsubscribe"),
+            data=json.dumps({"endpoint": self.sub_payload["endpoint"]}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_unsub.status_code, 200)
+        self.assertEqual(PushSubscription.objects.count(), 0)
+
+    def test_service_worker_servi_a_la_racine(self):
+        resp = self.client.get(reverse("service_worker"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("javascript", resp["Content-Type"])
+        self.assertEqual(resp["Service-Worker-Allowed"], "/")
+
+    def test_acquittement_depuis_page_alerte_enregistre_utilisateur_et_heure(self):
+        incident = Incident.objects.create(
+            debut=timezone.now() - timedelta(minutes=10),
+            en_cours=True,
+            temperature_min=1.0,
+            temperature_max=11.0,
+            compteur=1,
+        )
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            reverse("ack", args=[incident.pk]),
+            {"message": "Vu depuis notification Web Push", "next": "archivage"},
+        )
+        self.assertRedirects(resp, reverse("archivage", args=[incident.pk]))
+        incident.refresh_from_db()
+        self.assertTrue(incident.ack1)
+        self.assertEqual(incident.ack1_by, self.user)
+        self.assertIsNotNone(incident.ack1_at)

@@ -1,5 +1,6 @@
 from datetime import datetime, time, timedelta
 import html
+import json
 import logging
 import os
 
@@ -16,7 +17,13 @@ except ImportError:
     telebot = None
     telebot_types = None
 
-from .models import Incident, Operateur, Seuils
+try:
+    from pywebpush import WebPushException, webpush
+except ImportError:
+    WebPushException = None
+    webpush = None
+
+from .models import Incident, Operateur, PushSubscription, Seuils
 
 logger = logging.getLogger(__name__)
 
@@ -33,10 +40,10 @@ ROLE_TO_ACK = {
 
 
 def verifier(valeur):
-    seuils = Seuils.load()
-    if valeur < seuils.low_limit:
+    low_limit, high_limit = Seuils.get_limits()
+    if valeur < low_limit:
         return "trop bas"
-    if valeur > seuils.high_limit:
+    if valeur > high_limit:
         return "trop haut"
     return "ok"
 
@@ -138,16 +145,24 @@ def verifier_token_acquittement(token, max_age=ACK_TOKEN_MAX_AGE):
     return signing.loads(token, salt=ACK_TOKEN_SALT, max_age=max_age)
 
 
-def construire_url_acquittement(incident, user, role):
-    """Construit l'URL absolue d'accusé de réception pour un destinataire."""
-    token = generer_token_acquittement(incident, user, role)
-    path = reverse("ack_by_token", args=[token])
-    base_url = (
+def _get_site_base_url():
+    return (
         getattr(settings, "SITE_URL", "")
         or os.environ.get("SITE_URL", "")
         or "http://127.0.0.1:8000"
     ).rstrip("/")
-    return f"{base_url}{path}"
+
+
+def construire_url_acquittement(incident, user, role):
+    """Construit l'URL absolue d'accusé de réception pour un destinataire."""
+    token = generer_token_acquittement(incident, user, role)
+    path = reverse("ack_by_token", args=[token])
+    return f"{_get_site_base_url()}{path}"
+
+
+def construire_url_incident(incident):
+    """Construit l'URL absolue de la page de l'alerte/incident."""
+    return f"{_get_site_base_url()}{reverse('archivage', args=[incident.pk])}"
 
 
 def construire_message_alerte(incident, mesure, role, ack_url=None):
@@ -318,7 +333,89 @@ def repondre_callback_telegram(callback_query_id, text, token=None):
         return False
 
 
-def enregistrer_acquittement(incident, role, message=""):
+def envoyer_push(user, title, body, url, ack_url=None, tag=None):
+    """Envoie une notification Web Push à tous les abonnements de `user`.
+
+    - Lit les clés VAPID et l'e-mail admin depuis `django.conf.settings`.
+    - Supprime automatiquement un abonnement sur réponse HTTP 404 ou 410.
+    - Journalise les autres erreurs sans jamais interrompre le traitement.
+    - Retourne le nombre de notifications envoyées avec succès.
+    """
+    if webpush is None:
+        logger.warning(
+            "Impossible d'envoyer la notification Web Push : 'pywebpush' n'est pas installé."
+        )
+        return 0
+
+    private_key = (getattr(settings, "VAPID_PRIVATE_KEY", "") or "").strip()
+    admin_email = (getattr(settings, "VAPID_ADMIN_EMAIL", "") or "").strip()
+    if not private_key or not admin_email:
+        logger.warning(
+            "Impossible d'envoyer la notification Web Push à %s : clés VAPID ou VAPID_ADMIN_EMAIL non configurés.",
+            user,
+        )
+        return 0
+
+    subscriptions = list(PushSubscription.objects.filter(user=user))
+    if not subscriptions:
+        return 0
+
+    sub_claim = (
+        admin_email
+        if admin_email.startswith(("mailto:", "https://"))
+        else f"mailto:{admin_email}"
+    )
+    payload = {
+        "title": title,
+        "body": body,
+        "url": url,
+    }
+    if ack_url:
+        payload["ack_url"] = ack_url
+    if tag:
+        payload["tag"] = tag
+    data = json.dumps(payload)
+
+    sent_count = 0
+    for sub in subscriptions:
+        subscription_info = {
+            "endpoint": sub.endpoint,
+            "keys": {
+                "p256dh": sub.p256dh,
+                "auth": sub.auth,
+            },
+        }
+        try:
+            webpush(
+                subscription_info=subscription_info,
+                data=data,
+                vapid_private_key=private_key,
+                vapid_claims={"sub": sub_claim},
+            )
+            sent_count += 1
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            status_code = getattr(response, "status_code", None)
+            if status_code in (404, 410):
+                logger.info(
+                    "Abonnement Web Push #%s de %s expiré (HTTP %s) : suppression.",
+                    sub.pk,
+                    user,
+                    status_code,
+                )
+                sub.delete()
+            else:
+                logger.error(
+                    "Échec d'envoi Web Push (abonnement #%s, utilisateur %s, statut=%s) : %s",
+                    sub.pk,
+                    user,
+                    status_code,
+                    exc,
+                )
+    return sent_count
+
+
+def enregistrer_acquittement(incident, role, message="", user=None):
     """Enregistre l'accusé de réception d'un rôle sur un incident en cours.
 
     Retourne un tuple `(ok: bool, detail: str)`.
@@ -332,17 +429,24 @@ def enregistrer_acquittement(incident, role, message=""):
 
     ack_field = f"ack{ack_num}"
     msg_field = f"message{ack_num}"
+    at_field = f"ack{ack_num}_at"
+    by_field = f"ack{ack_num}_by"
     if getattr(incident, ack_field):
         return False, "Déjà acquitté"
 
     setattr(incident, ack_field, True)
     setattr(incident, msg_field, message)
-    incident.save(update_fields=[ack_field, msg_field])
+    setattr(incident, at_field, timezone.now())
+    update_fields = [ack_field, msg_field, at_field]
+    if user is not None:
+        setattr(incident, by_field, user)
+        update_fields.append(by_field)
+    incident.save(update_fields=update_fields)
     return True, "Acquittement enregistré"
 
 
 def notifier_escalade(incident, mesure, role):
-    """Notifie l'opérateur du rôle par e-mail et Telegram (via `telebot`, bot CEO)."""
+    """Notifie l'opérateur du rôle par e-mail, Telegram (bot CEO) et Web Push."""
     operateur = get_operateur_par_role(role)
     if operateur is None:
         logger.warning(
@@ -354,13 +458,27 @@ def notifier_escalade(incident, mesure, role):
 
     ceo_token = get_ceo_telegram_token()
     role_label = dict(Operateur.Role.choices).get(role, role)
+    low_limit, high_limit = Seuils.get_limits()
     sujet = f"[Alerte Chaîne du Froid] Incident #{incident.pk} — {role_label} (compteur {incident.compteur})"
     ack_url = construire_url_acquittement(incident, operateur.user, role)
+    incident_url = construire_url_incident(incident)
     message = construire_message_alerte(incident, mesure, role, ack_url=ack_url)
     reply_markup = _construire_bouton_ack_telegram(incident.pk, role)
+    push_body = (
+        f"Température : {mesure.temp} °C (seuils : {low_limit}–{high_limit} °C) · "
+        f"{role_label} (compteur {incident.compteur})"
+    )
 
     envoyer_email(operateur.user, message, subject=sujet, ack_url=ack_url)
     envoyer_telegram(operateur.user, message, token=ceo_token, reply_markup=reply_markup)
+    envoyer_push(
+        operateur.user,
+        title=sujet,
+        body=push_body,
+        url=incident_url,
+        ack_url=ack_url,
+        tag=f"incident-{incident.pk}",
+    )
 
 
 def traiter_mesure(mesure):
